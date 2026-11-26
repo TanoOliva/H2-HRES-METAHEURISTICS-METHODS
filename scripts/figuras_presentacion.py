@@ -2,7 +2,8 @@
 
 Las figuras de la tesis salen del cuaderno; estas se dibujan aparte porque la lamina
 necesita otro recorte: ocho instancias a la vez, el hibrido PSO+GA frente a sus padres
-y a la linea base, y texto que se lea proyectado. Cada figura se guarda al tamano en
+y a la linea base (o frente a los siete, en la distribucion de la brecha), y texto que
+se lea proyectado. Dos figuras no son datos sino el modelo de la tesis en mathtext. Cada figura se guarda al tamano en
 pulgadas con que entra en la lamina (``TAMANOS``), de modo que los 11 pt del grafico
 son 11 pt en la diapositiva.
 
@@ -43,7 +44,9 @@ TINTA, GRIS = "#33333d", "#555555"
 # Tamano (ancho, alto) en pulgadas de cada figura dentro de la lamina de 10 x 5,625.
 TAMANOS = {
     "pres_convergencia.png": (9.0, 3.1),
-    "pres_brecha.png": (9.0, 2.75),
+    "pres_brecha_siete.png": (9.0, 2.75),
+    "pres_modelo.png": (9.0, 2.5),
+    "pres_ecuaciones.png": (9.0, 3.6),
     "pres_a12_foco.png": (9.0, 2.6),
     "pres_a12_control_resto.png": (9.0, 2.6),
     "pres_a12_linea_base.png": (9.0, 2.6),
@@ -138,18 +141,23 @@ def fig_convergencia(history: pd.DataFrame, brute: pd.DataFrame, instances: list
     guardar(fig, salida, nombre)
 
 
-def fig_brecha(runs: pd.DataFrame, brute: pd.DataFrame, instances: list[str], salida: Path) -> None:
-    """Distribucion de la brecha final al optimo: cuatro cajas por instancia, con las corridas encima."""
-    nombre = "pres_brecha.png"
-    r = con_brecha(runs[runs["algorithm"].isin(FOCO)], brute, "score")
+def fig_brecha(runs: pd.DataFrame, brute: pd.DataFrame, instances: list[str], salida: Path,
+               algs=FOCO, nombre: str = "pres_brecha_siete.png") -> None:
+    """Distribucion de la brecha final al optimo: una caja por algoritmo e instancia, con las corridas encima.
+
+    ``algs`` fija que algoritmos entran y en que orden (de izquierda a derecha dentro de cada instancia).
+    """
+    algs = [a for a in algs if a in set(runs["algorithm"])]
+    r = con_brecha(runs[runs["algorithm"].isin(algs)], brute, "score")
     r = r[np.isfinite(r["gap"])]
     fig, ax = plt.subplots(figsize=TAMANOS[nombre])
-    ancho = 0.19
-    despl = (np.arange(len(FOCO)) - (len(FOCO) - 1) / 2) * ancho
+    ancho = 0.76 / len(algs)
+    despl = (np.arange(len(algs)) - (len(algs) - 1) / 2) * ancho
     techo = float(r["gap"].quantile(0.97)) * 1.1 if len(r) else 5.0
     rng = np.random.default_rng(7)
     recortadas = 0
-    for k, a in enumerate(FOCO):
+    punto = 7 if len(algs) <= 4 else 3.5
+    for k, a in enumerate(algs):
         datos, pos = [], []
         for i, inst in enumerate(instances):
             v = r.loc[(r["instance"] == inst) & (r["algorithm"] == a), "gap"].to_numpy()
@@ -159,7 +167,7 @@ def fig_brecha(runs: pd.DataFrame, brute: pd.DataFrame, instances: list[str], sa
             pos.append(i + despl[k])
             recortadas += int((v > techo).sum())
             ax.scatter(i + despl[k] + rng.uniform(-ancho * 0.28, ancho * 0.28, len(v)), np.minimum(v, techo),
-                       s=7, color=COLORS[a], alpha=0.45, linewidths=0, zorder=3)
+                       s=punto, color=COLORS[a], alpha=0.45, linewidths=0, zorder=3)
         if not datos:
             continue
         caja = ax.boxplot(datos, positions=pos, widths=ancho * 0.86, patch_artist=True, showfliers=False,
@@ -184,11 +192,67 @@ def fig_brecha(runs: pd.DataFrame, brute: pd.DataFrame, instances: list[str], sa
                 ha="left", va="top", fontsize=11, color=GRIS, style="italic",
                 bbox={"facecolor": "white", "edgecolor": "none", "alpha": 0.8, "pad": 1.5})
     handles = [Patch(facecolor=COLORS[a], edgecolor=GRIS, alpha=0.85 if a == CONTROL else 0.55, label=LABELS[a])
-               for a in FOCO]
+               for a in algs]
     handles.append(Line2D([], [], color="#111111", lw=0.9, linestyle=":", label="óptimo exacto"))
     fig.legend(handles=handles, loc="upper center", ncol=len(handles), frameon=False,
-               bbox_to_anchor=(0.5, 1.0), columnspacing=1.6, handlelength=1.6)
+               bbox_to_anchor=(0.5, 1.0), columnspacing=1.6 if len(algs) <= 4 else 1.0, handlelength=1.6)
     fig.subplots_adjust(left=0.075, right=0.99, top=0.87, bottom=0.11)
+    guardar(fig, salida, nombre)
+
+
+# --------------------------------------------------------------------------- modelo
+# Ecuaciones de la tesis (latex/sections/descripcion_problema.tex y marco_teorico.tex), en mathtext:
+# no dependen de una instalacion de LaTeX. Son texto fijo del modelo, no resultados.
+MODELO = [
+    ("Objetivo", r"$\min_{\mathbf{x}\in\mathcal{X}}\ \mathrm{LCOE}(\mathbf{x})=\dfrac{C_{ann}(\mathbf{x})}{1000\,E_{use}(\mathbf{x})},"
+                 r"\qquad E_{use}=\sum_{t=1}^{8760}\left(P_{el,t}+P_{grid,t}\right)\Delta t$", ""),
+    ("C1  balance horario", r"$P_{ren,t}+P_{desc,t}=P_{el,t}+P_{carga,t}+P_{grid,t}+P_{vert,t}\quad\forall t$", "despacho"),
+    ("C2  capacidad", r"$W+P=C_{tot},\qquad W\geq 0,\quad P\geq 0$", "dominio"),
+    ("C3  electrolizador", r"$0<E=u\,n_E\leq 0{,}5\,C_{tot}$", "dominio"),
+    ("C4  operación", r"$0\leq SOC_t\leq B^E,\quad P_{carga,t},\,P_{desc,t}\leq B^P,\quad P_{el,t}\in\{0\}\cup[\rho_{min}E,\,E]\quad\forall t$", "despacho"),
+    ("C5  venta a red", r"$\mathrm{AGSR}(\mathbf{x})=E_{grid}\,/\,E_{ren}\leq \mathrm{AGSR}_{max}$", "al cerrar el año"),
+]
+
+ECUACIONES = [
+    ("Dominio", r"$\mathbf{x}=(W,\,n_E,\,B^P,\,k)\in\mathcal{X}=[0,C_{tot}]\times\{n_{min},\ldots,n_{max}\}\times\{0,\Delta_B,\ldots,B_{max}\}\times\{0,\ldots,K-1\}$"),
+    ("Costo presente", r"$NPC=\sum_j\left(C^{cap}_j+C^{rep}_j+C^{om}_j-S_j\right),\qquad C^{rep}_j=\sum_{m\in\mathcal{R}_j}\dfrac{K_j\,c^{rep}_j}{(1+i)^m},\qquad C^{om}_j=\sum_{y=1}^{N}\dfrac{K_j\,c^{om}_j}{(1+i)^y}$"),
+    ("Anualización", r"$CRF(i,N)=\dfrac{i(1+i)^N}{(1+i)^N-1},\qquad C_{ann}=CRF(i,N)\cdot NPC$"),
+    ("Objetivo", r"$\mathrm{LCOE}=\dfrac{C_{ann}}{1000\,E_{use}},\qquad E_{use}=E_{el}+E_{grid}$"),
+    ("Hidrógeno", r"$M_{H_2}=\dfrac{1000\,\eta_{rect}\,\eta_{el}\,E_{el}}{HHV_{H_2}},\qquad \mathrm{LCOH}_{tesis}=\dfrac{C_{ann}}{M_{H_2}}$"),
+    ("Batería", r"$SOC_{t+1}=SOC_t+\eta_{carga}P_{carga,t}\Delta t-\dfrac{P_{desc,t}\Delta t}{\eta_{desc}},\qquad \eta_{carga}=\eta_{desc}=\sqrt{\eta_{rt}}\,\eta_{bid}$"),
+    ("Despacho", r"$P_{grid,t}=P_{ren,t}+P_{desc,t}-P_{el,t}-P_{carga,t}\geq 0$" + "   (electrolizador → batería → red; sin compras)"),
+    ("Venta a red", r"$\mathrm{AGSR}=\dfrac{E_{grid}}{E_{ren}}\leq\mathrm{AGSR}_{max},\qquad E_{grid}=\sum_{t}P_{grid,t}\,\Delta t$"),
+]
+AZUL = "#3c4975"
+
+
+def fig_modelo(salida: Path) -> None:
+    """El problema en una vista: objetivo arriba, restricciones C1-C5 con quien las garantiza."""
+    nombre = "pres_modelo.png"
+    fig = plt.figure(figsize=TAMANOS[nombre])
+    fig.text(0.0, 0.985, "Función objetivo", ha="left", va="top", fontsize=11, color=AZUL, fontweight="bold")
+    fig.text(0.0, 0.80, MODELO[0][1], ha="left", va="center", fontsize=14.5)
+    y0, paso = 0.555, 0.128
+    fig.text(0.0, y0 + 0.095, "Restricciones", ha="left", va="center", fontsize=11, color=AZUL, fontweight="bold")
+    fig.text(1.0, y0 + 0.095, "se garantiza por", ha="right", va="center", fontsize=10, color=GRIS, style="italic")
+    for k, (etiqueta, ecuacion, quien) in enumerate(MODELO[1:]):
+        y = y0 - k * paso
+        fig.text(0.0, y, etiqueta, ha="left", va="center", fontsize=11, fontweight="bold")
+        fig.text(0.2, y, ecuacion, ha="left", va="center", fontsize=12.5)
+        fig.text(1.0, y, quien, ha="right", va="center", fontsize=10.5,
+                 color="#a8431a" if quien.startswith("al") else GRIS, fontweight="bold" if quien.startswith("al") else "normal")
+    guardar(fig, salida, nombre)
+
+
+def fig_ecuaciones(salida: Path) -> None:
+    """Respaldo: las ecuaciones del modelo de costos, hidrogeno, bateria y despacho."""
+    nombre = "pres_ecuaciones.png"
+    fig = plt.figure(figsize=TAMANOS[nombre])
+    paso = 1.0 / len(ECUACIONES)
+    for k, (etiqueta, ecuacion) in enumerate(ECUACIONES):
+        y = 1.0 - (k + 0.5) * paso
+        fig.text(0.0, y, etiqueta, ha="left", va="center", fontsize=11, fontweight="bold", color=AZUL)
+        fig.text(0.185, y, ecuacion, ha="left", va="center", fontsize=12)
     guardar(fig, salida, nombre)
 
 
@@ -340,7 +404,11 @@ def main(argv=None) -> None:
     friedman = read("stat_friedman.csv").iloc[0]
 
     fig_convergencia(history, brute, instances, args.salida)
-    fig_brecha(runs, brute, instances, args.salida)
+    # Los siete, en el orden de su rango medio de Friedman: de izquierda a derecha, de mejor a peor.
+    orden = list(ranks.sort_values("mean_rank")["algorithm"])
+    fig_brecha(runs, brute, instances, args.salida, algs=orden, nombre="pres_brecha_siete.png")
+    fig_modelo(args.salida)
+    fig_ecuaciones(args.salida)
     control = tests[tests["family"] == "control"]
     base = tests[tests["family"] == "linea_base"]
     fig_a12(control, [(CONTROL, b) for b in ("pso", "ga", "random")], instances, args.salida, "pres_a12_foco.png")

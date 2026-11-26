@@ -1,15 +1,20 @@
 """Construye la presentación de la defensa a partir del deck de avance.
 
 Conserva la plantilla (paleta, logo, banda inferior, tipografía) del deck
-``presentacion/Presentacion_avance_tesis_LOliva.pptx`` y reescribe el guion con la
-estructura clásica de examen: el problema antes que el método y los resultados
-ordenados por las tres preguntas del protocolo estadístico.
+``presentacion/Presentacion_avance_tesis_LOliva.pptx`` y reescribe el guion en cinco
+bloques (v4, 20–25 min, 23 láminas de cuerpo), sin láminas divisoras: el antetítulo de
+cada lámina indica el bloque. El híbrido se plantea como hipótesis (qué debilidad de PSO
+pretende corregir) y los resultados dicen con cifras qué ganó y qué no.
 
-    1. El problema            contexto y pregunta · qué se optimiza · por qué es difícil · objetivos
-    2. El método: PSO+GA      los padres · el híbrido en cada iteración · una iteración en detalle · competidores
-    3. Diseño experimental    protocolo de siete pasos · ocho instancias · condiciones justas · mapa de decisión
-    4. Resultados             explorar (2) · P1 (2) · P2 · P3 · lectura
-    5. Conclusiones           qué se puede afirmar · aporte y trabajo futuro · cierre
+    1. Contexto y problema        H₂ verde y el costo de dimensionar mal · objetivos
+    2. Modelo matemático          sistema y decisiones · el modelo en una vista · ocho instancias · por qué no
+                                  basta lo exacto
+    3. Metaheurísticas            siete competidores · híbrido: qué corrige · híbrido: flujo
+    4. Resultados                 protocolo · banco de pruebas · convergencia · estabilidad · P1 · P2 · P3 ·
+                                  uso del presupuesto · el óptimo en términos de ingeniería
+    5. Conclusiones               respuesta a cada objetivo · qué aportó la hibridación y trabajo futuro · cierre
+    Respaldo                      ecuaciones · hiperparámetros · sensibilidad y supuestos · una iteración en
+                                  detalle · instancias, condiciones y mapa de decisión · Â12 · rangos · anexos
 
 Regla del guion: ningún resultado va escrito a mano. Las constantes del diseño (siete
 algoritmos, ocho instancias, R = 30, 600 solicitudes, hiperparámetros) son texto fijo;
@@ -48,7 +53,7 @@ ROOT = Path(__file__).resolve().parents[1]
 RESULTS = ROOT / "notebooks" / "results"
 FIGS_PRES = ROOT / "presentacion" / "figuras"
 ORIGEN = ROOT / "presentacion" / "Presentacion_avance_tesis_LOliva.pptx"
-DESTINO = ROOT / "presentacion" / "Presentacion_defensa_tesis_LOliva_v3.pptx"
+DESTINO = ROOT / "presentacion" / "Presentacion_defensa_tesis_LOliva_v4.pptx"
 
 # ---- Constantes del diseño experimental (fijas; no dependen de la corrida) ----------
 N_ALG, N_INST = 7, 8
@@ -296,11 +301,19 @@ def clonar(slide, name: str, dx: float = 0.0, dy: float = 0.0, nuevo: str | None
     return sh
 
 
+def _sin_ext(el):
+    """Copia de un elemento sin su extLst (lleva identificadores a16 que no deben repetirse)."""
+    nuevo = copy.deepcopy(el)
+    for ext in nuevo.findall(qn("a:extLst")):
+        nuevo.remove(ext)
+    return nuevo
+
+
 def ensure_rows(table, n: int) -> None:
     tbl = table._tbl
     trs = tbl.tr_lst
     while len(trs) < n:
-        tbl.append(copy.deepcopy(trs[-1]))
+        trs[-1].addnext(_sin_ext(trs[-1]))
         trs = tbl.tr_lst
     for tr in trs[n:]:
         tbl.remove(tr)
@@ -312,10 +325,12 @@ def ensure_cols(table, n: int) -> None:
     cols = grid.findall(qn("a:gridCol"))
     total = sum(int(c.get("w")) for c in cols)
     while len(cols) < n:
-        grid.append(copy.deepcopy(cols[-1]))
+        # La celda nueva va junto a la última celda, nunca después del extLst de la fila:
+        # PowerPoint ignora una celda en esa posición y la columna se ve vacía.
+        cols[-1].addnext(_sin_ext(cols[-1]))
         for tr in tbl.tr_lst:
             tcs = tr.findall(qn("a:tc"))
-            tr.append(copy.deepcopy(tcs[-1]))
+            tcs[-1].addnext(copy.deepcopy(tcs[-1]))
         cols = grid.findall(qn("a:gridCol"))
     for c in cols[n:]:
         grid.remove(c)
@@ -780,6 +795,14 @@ def cargar_datos(resultados: Path = RESULTS) -> dict:
     d["ranks_unicos"] = leer("stat_unicos_ranks.csv").sort_values("mean_rank").reset_index(drop=True)
     # Perfil de convergencia: rango medio en cada punto de control (scripts/analisis_estadistico.py).
     d["conv"] = leer("stat_convergencia.csv")
+    # Ingeniería del óptimo, peso de dimensionar mal, validación y sensibilidad (láminas 3, 19 y 20).
+    d["top10"] = leer("brute_force_top10.csv")
+    d["cat"] = leer("brute_force_per_catalog.csv")
+    d["bf_cmp"] = leer("brute_force_comparison.csv")
+    d["valid"] = leer("validation_metrics_8760.csv")
+    d["sens_agsr"] = leer("sensitivity_agsr.csv")
+    d["bisiesto"] = leer("best_design_horizon_sensitivity.csv")
+    d["viento"] = leer("wind_height_sensitivity.csv")
 
     d["alfa"] = num(d["design"]["alpha"], 2)
     d["eps"] = num(d["design"]["eps_gap_pct"], 2) + " %"
@@ -1244,6 +1267,366 @@ def titulo_duplicados(d) -> str:
     return "{} repite {} % de sus solicitudes; PSO+GA, {} %".format(lab(q["mas"]), num(m[q["mas"]], 1), num(m.get(H, float("nan")), 1))
 
 
+# --------------------------------------------------------------------------- v4: lecturas de las láminas nuevas
+K1, K2, K3, K4, K5 = ("1 · CONTEXTO Y PROBLEMA", "2 · MODELO MATEMÁTICO", "3 · METAHEURÍSTICAS E HIBRIDACIÓN",
+                      "4 · RESULTADOS", "5 · CONCLUSIONES")
+
+
+def optimo_ing(d, code) -> pd.Series:
+    """Óptimo exacto de una instancia (rango 1 de la enumeración), con sus magnitudes físicas."""
+    t = d["top10"]
+    return t[(t["instance"] == code) & (t["rank"] == 1)].iloc[0]
+
+
+def dimensionar_mal(d) -> dict:
+    """Mejor LCOE de la instancia de referencia según el tamaño del electrolizador (solo catálogos factibles)."""
+    c = d["codes"][0]
+    cat = d["cat"]
+    g = cat[(cat["instance"] == c) & cat["has_feasible"].map(truthy)].groupby("electrolyzer_mw")["lcoe_cny_per_kwh"].min()
+    opt, e_opt = float(g.min()), float(g.idxmin())
+    e_lo, e_hi = float(g.index.min()), float(g.index.max())
+    return {"c": c, "e_opt": e_opt, "e_lo": e_lo, "e_hi": e_hi,
+            "sube_lo": 100 * (float(g[e_lo]) / opt - 1), "sube_hi": 100 * (float(g[e_hi]) / opt - 1),
+            "cf": float(d["bf"].loc[c, "optimum_electrolyzer_cf"])}
+
+
+def frase_dimensionar_mal(d) -> str:
+    q = dimensionar_mal(d)
+    partes = []
+    if q["e_lo"] < q["e_opt"]:
+        partes.append("un electrolizador de {} MW en vez de {} encarece el LCOE {} %".format(
+            num(q["e_lo"], 0), num(q["e_opt"], 0), num(q["sube_lo"], 1)))
+    if q["e_hi"] > q["e_opt"]:
+        partes.append("uno de {}, solo {} %".format(num(q["e_hi"], 0), num(q["sube_hi"], 1)))
+    texto = "En {}, {}. ".format(q["c"], "; ".join(partes)) if partes else ""
+    return texto + "En el óptimo opera al {} de su capacidad.".format(pct(q["cf"], 0))
+
+
+def estabilidad(d) -> dict:
+    """Brecha mediana e IQR (en puntos de brecha) promediados sobre las instancias, por algoritmo."""
+    s = d["sum"].copy()
+    s["iqr_pct"] = 100 * s["iqr"] / s["instance"].map(d["bf"]["optimum_lcoe_cny_per_kwh"])
+    m = s.groupby("algorithm")[["iqr_pct", "median_gap_pct"]].mean()
+    o_iqr = list(m["iqr_pct"].sort_values().index)
+    o_med = list(m["median_gap_pct"].sort_values().index)
+    return {"m": m, "o_iqr": o_iqr, "o_med": o_med, "p_iqr": o_iqr.index(H) + 1, "p_med": o_med.index(H) + 1,
+            "menos_que": [a for a in o_iqr if m.loc[a, "iqr_pct"] > m.loc[H, "iqr_pct"]],
+            "mas_que": [a for a in o_iqr if m.loc[a, "iqr_pct"] < m.loc[H, "iqr_pct"]]}
+
+
+def titulo_estabilidad(d) -> str:
+    e = estabilidad(d)
+    return "En {} corridas, PSO+GA es {}.º de {} en brecha mediana y {}.º en dispersión".format(
+        d["replicas"], e["p_med"], len(e["o_med"]), e["p_iqr"])
+
+
+def p2_compacto(d, rivales=CONFIRMATORIOS) -> str:
+    g = grupos_p2(d, rivales)
+    partes = []
+    if g["mejor"]:
+        partes.append("mejor que " + enumerar(g["mejor"]))
+    if g["peor"]:
+        partes.append("peor que " + enumerar(g["peor"]))
+    if g["sin"]:
+        partes.append("sin evidencia frente a " + enumerar(g["sin"]))
+    return ", ".join(partes)
+
+
+def balance_hibridacion(d) -> dict:
+    """Qué ganó y qué no ganó el híbrido, con cifras de convergencia, P1, P2 y P3."""
+    conv = lectura_convergencia(d)
+    red = conv["reduccion"]
+    c_rnd, c_ga = conteo_p1(d, H, "random"), conteo_p1(d, H, "ga")
+    f_pso, f_ga = fila_p2(d, H, "pso"), fila_p2(d, H, "ga")
+    q3 = p3(d)
+    resto = totales_p1(d, RESTO_CONTROL)
+    gano, no = [], []
+    if conv["desde"] is not None:
+        gano.append("Converge primero: es 1.º en rango medio entre {} y {} solicitudes".format(
+            entero(conv["desde"]), entero(conv["hasta"])))
+    if c_rnd["+"]:
+        gano.append("Aprende: supera a RANDOM en {} de {} instancias".format(len(c_rnd["+"]), c_rnd["n"]))
+    if c_ga["+"]:
+        v_ga = veredicto_p2(f_ga)
+        cola = "y también en general" if v_ga == "mejor" else "aunque en general no es significativo ({} con Holm)".format(
+            ptxt(f_ga["p_value_holm"]))
+        gano.append("Mejora a GA en {} de {} instancias, {}".format(len(c_ga["+"]), c_ga["n"], cola))
+    no.append("Se estanca: en la segunda mitad del presupuesto su brecha baja {} %, frente a {} % en PSO".format(
+        num(red[H], 0), num(red["pso"], 0)))
+    v_pso = veredicto_p2(f_pso)
+    if v_pso == "peor":
+        no.append("Al agotar las {} solicitudes, en general es peor que su padre PSO ({} con Holm)".format(
+            entero(d["solicitudes"]), ptxt(f_pso["p_value_holm"])))
+    elif v_pso == "sin":
+        no.append("No supera a su padre PSO en general ({} con Holm)".format(ptxt(f_pso["p_value_holm"])))
+    no.append("Queda {}.º de {} por rango medio; frente a GWO, SHO y WOA: {} victorias y {} derrotas por instancia".format(
+        q3["puesto"], q3["k"], resto["+"], resto["-"]))
+    return {"gano": gano, "no": no, "v_pso": v_pso, "conv": conv, "q3": q3}
+
+
+def filas_objetivos(d, bf_total) -> list:
+    """Objetivo, evidencia calculada y estado (los estados repiten la tabla de cumplimiento de la tesis)."""
+    v = d["valid"]
+    clase = v["clasificacion_descriptiva"].astype(str)
+    estrecha, parcial = int(clase.str.contains("estrecha").sum()), int(clase.str.contains("parcial").sum())
+    residuo = float(d["top10"].loc[d["top10"]["rank"] == 1, "max_balance_residual_mw"].abs().max())
+    delta_bis = float(d["bisiesto"].iloc[0]["delta_LCOE_pct"])
+    vi = d["viento"]
+    base_v = vi[vi["serie"].astype(str).str.contains("50 m")].iloc[0]
+    alt_v = vi[~vi["serie"].astype(str).str.contains("50 m")].iloc[0]
+    delta_v = 100 * (float(alt_v["LCOE_W190"]) / float(base_v["LCOE_W190"]) - 1)
+    sa = d["sens_agsr"].set_index("value")
+    a0 = float(d["inst"].loc[d["codes"][0], "agsr_max"])
+    a1 = float(sa.index.max())
+    baja = 100 * (1 - float(sa.loc[a1, "best_lcoe_cny_per_kwh"]) / float(sa.loc[a0, "best_lcoe_cny_per_kwh"]))
+    cuota = d["bf"].loc[d["codes"], "feasible_share"].astype(float)
+    tot = totales_p1(d, list(CONFIRMATORIOS) + list(RESTO_CONTROL))
+    q3 = p3(d)
+    return [
+        ("1. Analizar el modelo",
+         "4 decisiones (1 continua y 3 de catálogo), LCOE como objetivo y cinco restricciones; C5 solo se verifica al cerrar el año",
+         "Cumplido"),
+        ("2. Implementar y verificar el simulador",
+         "Residuo de balance {} MW; {} de {} indicadores de Li et al. con reproducción estrecha y {} parcial (error máx. {} %)".format(
+             num(residuo, 0), estrecha, len(v), parcial, num(v["error_rel_pct"].abs().max(), 1)),
+         "Cumplido; reproducción parcial"),
+        ("3. Evaluar los supuestos",
+         "Año bisiesto: {} % en el LCOE del mejor diseño; viento a 105 m: {} % en el LCOE de W190, por eso se mantiene 50 m; LCOH redefinido".format(
+             num(delta_bis, 2), num(delta_v, 0)),
+         "Cumplido, alcance acotado"),
+        ("4. Formular instancias con óptimo exacto",
+         "{} instancias y {} diseños enumerados; la región factible va del {} al {} del dominio".format(
+             d["n_inst"], entero(bf_total), pct(cuota.min(), 1), pct(cuota.max(), 1)),
+         "Cumplido"),
+        ("5. Implementar y comparar metaheurísticas",
+         "{} algoritmos y {} corridas de {} solicitudes, con un contrato de presupuesto que ninguno puede eludir".format(
+             d["n_alg"], entero(d["corridas"]), entero(d["solicitudes"])),
+         "Cumplido; relativo al presupuesto"),
+        ("6. Caracterizar el desempeño",
+         "P1: {} +, {} ≈ y {} − en {} contrastes; P2: {}; P3: PSO+GA {}.º de {}".format(
+             tot["+"], tot["="], tot["-"], tot["n"], p2_compacto(d), q3["puesto"], q3["k"]),
+         "Cumplido; solo efectos grandes"),
+        ("7. Determinar la sensibilidad",
+         "De AGSR {} a {}, el mejor LCOE de la malla base baja {} % y los diseños factibles pasan del {} al {}".format(
+             num(a0, 2), num(a1, 2), num(baja, 0), pct(sa.loc[a0, "feasible_share"], 0), pct(sa.loc[a1, "feasible_share"], 0)),
+         "Cumplido, alcance acotado"),
+    ]
+
+
+def lectura_ingenieria(d) -> dict:
+    """Magnitudes físicas del óptimo de la instancia de referencia y cómo lo alcanzan los algoritmos."""
+    c = d["codes"][0]
+    o, inst = optimo_ing(d, c), d["inst"].loc[c]
+    ren = float(o["total_renewable_mwh"])
+    cmp_ = d["bf_cmp"]
+    mejor = cmp_[(cmp_["instance"] == c) & (cmp_["algorithm"] != "fuerza_bruta")].iloc[0]
+    q3 = p3(d)
+    opt_todas = d["top10"][d["top10"]["rank"] == 1]
+    ren_todas = opt_todas["total_renewable_mwh"].astype(float)
+    return {
+        "c": c, "o": o, "inst": inst, "ren": ren,
+        "el": float(o["total_electrolyzer_load_mwh"]), "grid": float(o["total_grid_sales_mwh"]),
+        "vert": float(o["total_curtailment_mwh"]),
+        "mejor_alg": mejor["algorithm"], "mejor_gap": float(mejor["brecha_pct"]),
+        "gap_h": float(resumen(d, c, H)["median_gap_pct"]),
+        "lider": q3["mejor"], "gap_lider": float(resumen(d, c, q3["mejor"])["median_gap_pct"]),
+        "mejor_es_h": int((cmp_[cmp_["algorithm"] != "fuerza_bruta"]["algorithm"] == H).sum()),
+        "duraciones": sorted(set(opt_todas["battery_duration_h"].astype(float))),
+        "vert_max": float((opt_todas["total_curtailment_mwh"].astype(float) / ren_todas).max()),
+        "cf": (float(opt_todas["electrolyzer_cf"].min()), float(opt_todas["electrolyzer_cf"].max())),
+        "lcoh": (float(opt_todas["lcoh_cny_per_kg"].min()), float(opt_todas["lcoh_cny_per_kg"].max())),
+    }
+
+
+def dibujar_ingenieria(slide, d) -> dict:
+    q = lectura_ingenieria(d)
+    o, inst, ren = q["o"], q["inst"], q["ren"]
+    filas = [["Óptimo exacto de " + q["c"], "Valor"],
+             ["Eólica", "{} MW".format(num(o["wind_mw"], 1))],
+             ["Fotovoltaica", "{} MW".format(num(o["pv_mw"], 1))],
+             ["Electrolizador", "{} MW ({} × {} MW)".format(num(o["electrolyzer_mw"], 0), int(o["n_electrolyzer_units"]),
+                                                          num(inst["electrolyzer_unit_mw"], 0))],
+             ["Batería", "{} MW × {} h ({} MWh)".format(num(o["battery_mw"], 0), num(o["battery_duration_h"], 0),
+                                                       num(o["battery_mwh"], 0))],
+             ["Energía renovable", "{} GWh/año".format(num(ren / 1000, 1))],
+             ["   → electrólisis", "{} GWh ({})".format(num(q["el"] / 1000, 1), pct(q["el"] / ren, 1))],
+             ["   → venta a la red", "{} GWh ({}; tope {})".format(num(q["grid"] / 1000, 1), pct(q["grid"] / ren, 1),
+                                                                 num(inst["agsr_max"], 2))],
+             ["   → vertida", pct(q["vert"] / ren, 1)]]
+    t = fill_table(slide, "Table 5", filas, [1.7, 2.6], font_pt=10, row_height_in=0.29, top_in=1.1)
+    shape_by_name(slide, "Table 5").width = Inches(4.3)
+    for i in range(1, len(filas)):
+        pintar_celda(t.cell(i, 0), bold=i <= 4 or i == 5)
+    tarjetas = [(entero(float(o["total_h2_kg"]) / 1000) + " t", "de H₂ al año"),
+                (pct(o["electrolyzer_cf"], 1), "factor de planta del electrolizador"),
+                (num(o["lcoe_cny_per_kwh"], 4), "LCOE [CNY/kWh] · función objetivo"),
+                (num(o["lcoh_cny_per_kg"], 2), "LCOH [CNY/kg] · indicador de la tesis")]
+    w, h, gx, gy, x0, y0 = 2.17, 0.92, 0.16, 0.12, 5.0, 1.1
+    for k, (valor, texto) in enumerate(tarjetas):
+        fila, col = divmod(k, 2)
+        x, y = x0 + col * (w + gx), y0 + fila * (h + gy)
+        add_box(slide, x, y, w, h, [], fill=LIGHT, name=f"Ingenieria tarjeta {k + 1}")
+        add_label(slide, x + 0.08, y + 0.07, w - 0.16, 0.45, [[valor, ""]], size=20, color=NAVY, align=PP_ALIGN.CENTER)
+        add_label(slide, x + 0.08, y + 0.53, w - 0.16, 0.34, [texto], size=9, align=PP_ALIGN.CENTER, ajustar=True, minimo=8)
+    add_label(slide, 5.0, 3.12, 4.5, 0.6, [
+        ["Costo anualizado: ", "{} M CNY/año.".format(num(float(o["annualized_cost_cny"]) / 1e6, 1))],
+        ["LCOH = costo anualizado / masa de H₂: ", "el artículo de referencia informa dos valores distintos para el mismo caso."]],
+        size=9, ajustar=True, minimo=8)
+    dur = enumerar([num(x, 0) for x in q["duraciones"]], "o")
+    vert = "sin vertimiento" if q["vert_max"] == 0 else "vertimiento de hasta {}".format(pct(q["vert_max"], 1))
+    add_label(slide, 0.5, 3.82, 9.0, 0.92, [
+        ["¿Lo encuentran los algoritmos? ",
+         "en {}, la mejor de todas las corridas es de {} y queda a {} % del óptimo de la malla (W es continua; la enumeración avanza de a {} MW). "
+         "Pero la mejor corrida no describe a un algoritmo: la corrida mediana de PSO+GA queda a {} % y la de {}, a {} %.".format(
+             q["c"], lab(q["mejor_alg"]), num(q["mejor_gap"], 4), num(d["bf"].loc[q["c"], "wind_step_mw"], 2),
+             num(q["gap_h"], 2), lab(q["lider"]), num(q["gap_lider"], 2))],
+        ["En las {} instancias: ".format(d["n_inst"]),
+         "batería de {} h, {}, factor de planta del {} al {} y LCOH de {} a {} CNY/kg.".format(
+             dur, vert, pct(q["cf"][0], 0), pct(q["cf"][1], 0), num(q["lcoh"][0], 2), num(q["lcoh"][1], 2))]],
+        size=9.5, ajustar=True, minimo=8.5)
+    return q
+
+
+def lectura_instancias(d) -> dict:
+    """Instancias ordenadas por escala (columnas) y límite de venta a red (filas), desde los CSV.
+
+    En cada combinación va a la matriz la instancia con menos catálogos; las demás de esa celda
+    (variantes de catálogo, como I3) se describen aparte frente a su instancia base.
+    """
+    inst, bf, codes = d["inst"], d["bf"], d["codes"]
+    tab = inst.loc[codes].copy()
+    tab["share"] = bf.loc[codes, "feasible_share"].astype(float)
+    tab["evaluated"] = bf.loc[codes, "evaluated"].astype(float)
+    escalas = sorted(set(tab["total_capacity_mw"].astype(float)))
+    limites = sorted(set(tab["agsr_max"].astype(float)), reverse=True)        # el más holgado arriba
+    celdas, variantes = {}, []
+    for (ctot, agsr), g in tab.groupby(["total_capacity_mw", "agsr_max"]):
+        g = g.sort_values("n_catalogs")
+        base = g.index[0]
+        celdas[(float(ctot), float(agsr))] = base
+        variantes += [(c, base) for c in g.index[1:]]
+    base_cat = tab.loc[[c for c in celdas.values()], "n_catalogs"].astype(int)
+    chica = tab[tab["total_capacity_mw"].astype(float) == escalas[0]].index[0]
+    grande = tab[tab["total_capacity_mw"].astype(float) == escalas[-1]].index[0]
+    borde = int((bf.loc[codes, "optimum_agsr"].astype(float) >= 0.99 * tab["agsr_max"].astype(float)).sum())
+    return {"tab": tab, "escalas": escalas, "limites": limites, "celdas": celdas, "variantes": variantes,
+            "ref": codes[0], "chica": chica, "grande": grande, "borde": borde,
+            "cat_lo": int(base_cat.min()), "cat_hi": int(base_cat.max()),
+            "c_min": tab["share"].idxmin(), "c_max": tab["share"].idxmax()}
+
+
+def frase_variante(q, var, base) -> str:
+    t = q["tab"]
+    a, b = t.loc[var], t.loc[base]
+    durs = ", ".join(str(x).strip() for x in str(a["durations_h"]).split("/"))
+    return ("{v} = {b} con catálogo fino: módulos de {u} MW (en vez de {ub}), batería en pasos de {bs} MW y duraciones de {du} h "
+            "→ {cat} catálogos por W, {r}× los de {b}.").format(
+        v=var, b=base, u=num(a["electrolyzer_unit_mw"], 1).replace(",0", ""), ub=num(b["electrolyzer_unit_mw"], 0),
+        bs=num(a["battery_step_mw"], 1).replace(",0", ""), du=durs, cat=entero(a["n_catalogs"]),
+        r=num(float(a["n_catalogs"]) / float(b["n_catalogs"]), 0))
+
+
+def dibujar_instancias(slide, d) -> dict:
+    """Matriz escala × límite de venta a red con la factibilidad de cada instancia, y qué provoca cada cambio."""
+    q = lectura_instancias(d)
+    t = q["tab"]
+    gris = "6B7280"
+    # ---- Matriz ---------------------------------------------------------------------
+    x0, y0, w, h, g = 1.42, 1.58, 1.32, 0.8, 0.07
+    ancho = len(q["escalas"]) * w + (len(q["escalas"]) - 1) * g
+    add_label(slide, x0, 1.05, ancho, 0.24, ["Capacidad renovable total"], size=9, color=gris, italic=True, align=PP_ALIGN.CENTER)
+    add_label(slide, 0.5, 1.3, 0.86, 0.24, ["Venta a red"], size=8.5, color=gris, italic=True, align=PP_ALIGN.CENTER)
+    for j, ctot in enumerate(q["escalas"]):
+        add_label(slide, x0 + j * (w + g), 1.3, w, 0.24, [[f"{num(ctot, 0)} MW", ""]], size=11, color=NAVY, align=PP_ALIGN.CENTER)
+    for i, agsr in enumerate(q["limites"]):
+        y = y0 + i * (h + g)
+        add_label(slide, 0.5, y + h / 2 - 0.14, 0.86, 0.28, [[f"≤ {num(agsr, 2)}", ""]], size=11, color=NAVY, align=PP_ALIGN.CENTER)
+        for j, ctot in enumerate(q["escalas"]):
+            x = x0 + j * (w + g)
+            code = q["celdas"].get((ctot, agsr))
+            if code is None:
+                add_box(slide, x, y, w, h, ["sin instancia"], fill="F8F9FB", color="B0B6C3", size=8.5, first_size=8.5,
+                        bold_first=False, name=f"Instancia vacia {i}{j}")
+                continue
+            caja = add_box(slide, x, y, w, h, [], fill=LIGHT, name=f"Instancia {code}")
+            if code == q["ref"]:
+                caja.line.fill.solid()
+                caja.line.color.rgb = RGBColor.from_string(NAVY)
+                caja.line.width = Pt(1.75)
+            add_label(slide, x + 0.08, y + 0.04, 0.6, 0.3, [[code, ""]], size=15, color=NAVY)
+            extras = [v for v, b in q["variantes"] if b == code]
+            if extras:
+                add_box(slide, x + w - 0.62, y + 0.08, 0.54, 0.22, ["+ " + ", ".join(extras)], fill=BROWN, size=8.5,
+                        first_size=8.5, name=f"Variante de {code}")
+            share = float(t.loc[code, "share"])
+            pista = w - 0.16
+            add_box(slide, x + 0.08, y + 0.36, pista, 0.09, [], fill="D9DEE8", shape=MSO_SHAPE.RECTANGLE, name=f"Pista {code}")
+            add_box(slide, x + 0.08, y + 0.36, max(pista * share, 0.02), 0.09, [], fill=BLUE, shape=MSO_SHAPE.RECTANGLE,
+                    name=f"Factibles {code}")
+            add_label(slide, x + 0.06, y + 0.46, w - 0.1, 0.32,
+                      [[pct(share, 1), " factibles"], ["{} catálogos por W".format(entero(t.loc[code, "n_catalogs"]))]],
+                      size=8, color=TEXT)
+            for p in slide.shapes[-1].text_frame.paragraphs:
+                p.space_after = Pt(0)
+    # ---- Variantes de catálogo, bajo la matriz ---------------------------------------------
+    y_var = y0 + len(q["limites"]) * (h + g) + 0.05
+    for k, (var, base) in enumerate(q["variantes"][:1]):
+        add_box(slide, 0.5, y_var, 5.05, 0.56, [], fill="F6E7DF", name=f"Variante {var}")
+        add_label(slide, 0.62, y_var + 0.06, 4.85, 0.46, [frase_variante(q, var, base)], size=9.5, ajustar=True, minimo=8.5)
+    # ---- Qué cambia y qué provoca ----------------------------------------------------------
+    i_ch, i_gr = t.loc[q["chica"]], t.loc[q["grande"]]
+    ev = t["evaluated"]
+    add_box(slide, 5.8, 1.05, 3.7, 3.67, [], fill=LIGHT, name="Instancias que cambia")
+    add_label(slide, 5.95, 1.12, 3.4, 0.3, [["Qué cambia y qué provoca", ""]], size=12, color=NAVY)
+    add_label(slide, 5.95, 1.5, 3.42, 3.15, [
+        ["Límite de venta a red (filas): ", "estrecha o ensancha la región factible, del {} en {} al {} en {}. El óptimo usa ese límite en {} de {} instancias.".format(
+            pct(t.loc[q["c_min"], "share"], 1), q["c_min"], pct(t.loc[q["c_max"], "share"], 1), q["c_max"], q["borde"], len(t))],
+        ["Escala (columnas): ", "el electrolizador va de {}–{} MW en {} a {}–{} MW en {}; los catálogos por W, de {} a {}.".format(
+            num(i_ch["electrolyzer_min_mw"], 0), num(i_ch["electrolyzer_max_mw"], 0), q["chica"],
+            num(i_gr["electrolyzer_min_mw"], 0), num(i_gr["electrolyzer_max_mw"], 0), q["grande"],
+            entero(q["cat_lo"]), entero(q["cat_hi"]))],
+        ["No cambia: ", "sitio, año meteorológico, costos, despacho y el presupuesto de {} solicitudes por corrida.".format(entero(d["solicitudes"]))],
+        ["Óptimo exacto en todas: ", "entre {} M y {} M diseños enumerados por instancia.".format(num(ev.min() / 1e6, 1), num(ev.max() / 1e6, 1))]],
+        size=11, ajustar=True, minimo=9)
+    return q
+
+
+def dibujar_banco_pruebas(slide, d, bf_total) -> None:
+    """A la izquierda, el banco de pruebas en cifras; a la derecha, las tres preguntas con su prueba."""
+    alfa, eps = d["alfa"], d["eps"]
+    c0 = d["codes"][0]
+    tarjetas = [(str(d["n_inst"]), "instancias, cada una con su óptimo exacto"),
+                (entero(d["corridas"]), "corridas: {} algoritmos × {} instancias × {} réplicas".format(d["n_alg"], d["n_inst"], d["replicas"])),
+                (entero(d["solicitudes"]), "solicitudes por corrida, las mismas para todos"),
+                (num(bf_total / 1e6, 1) + " M", "diseños enumerados por fuerza bruta")]
+    w, h, gx, gy, x0, y0 = 2.0, 0.98, 0.12, 0.12, 0.5, 1.12
+    for k, (valor, texto) in enumerate(tarjetas):
+        fila, col = divmod(k, 2)
+        x, y = x0 + col * (w + gx), y0 + fila * (h + gy)
+        add_box(slide, x, y, w, h, [], fill=LIGHT, name=f"Banco tarjeta {k + 1}")
+        add_label(slide, x + 0.08, y + 0.06, w - 0.16, 0.46, [[valor, ""]], size=22, color=NAVY, align=PP_ALIGN.CENTER)
+        add_label(slide, x + 0.08, y + 0.53, w - 0.16, 0.42, [texto], size=9, align=PP_ALIGN.CENTER, ajustar=True, minimo=8)
+    rech, total = normalidad(d)
+    add_label(slide, 0.5, 3.36, 4.12, 1.36, [
+        ["Contrastes planificados: ", "PSO+GA frente a cada rival (confirmatorios: sus padres y RANDOM) y cada clásica frente a RANDOM."],
+        ["Respuesta: ", "brecha al óptimo exacto de cada instancia, no al mejor resultado observado."]],
+        size=9.5, ajustar=True, minimo=8.5)
+    add_label(slide, 4.85, 1.1, 4.65, 0.3, [["Tres preguntas, tres pruebas", ""]], size=12, color=NAVY)
+    filas = [(["P1 · En una instancia", "¿PSO+GA difiere del rival?"], ["Mann–Whitney", f"Â12 · Holm ({d['n_inst']} inst.)"]),
+             (["P2 · En general", f"¿y sobre las {d['n_inst']} instancias?"], ["Wilcoxon", "pareado · Holm"]),
+             ([f"P3 · Entre los {d['n_alg']}", "¿hay alguna diferencia?"], ["Friedman", "Iman–Davenport · Nemenyi"])]
+    yq, hq, gq = 1.48, 0.74, 0.11
+    for i, (pregunta, prueba) in enumerate(filas):
+        y = yq + i * (hq + gq)
+        add_box(slide, 4.85, y, 2.55, hq, pregunta, fill=NAVY, size=9, first_size=10.5, name=f"Banco P{i + 1} pregunta")
+        add_arrow(slide, 7.41, y + hq / 2, 7.54, y + hq / 2, width=1.3)
+        add_box(slide, 7.55, y, 1.95, hq, prueba, fill=BROWN, size=8.5, first_size=10.5, name=f"Banco P{i + 1} prueba")
+    add_label(slide, 4.85, yq + 3 * hq + 2 * gq + 0.08, 4.65, 0.62, [
+        ["Fijado a priori: ", f"bilateral, α = {alfa}; brechas ≤ ε = {eps} cuentan como 0. "
+                              f"Pruebas de rangos: Shapiro–Wilk rechaza la normalidad en {rech} de {total} muestras."]],
+        size=9, ajustar=True, minimo=8)
+
+
 # --------------------------------------------------------------------------- construcción
 def main(argv=None) -> None:
     global NOTAS_MODELO, FIGS_PRES
@@ -1271,6 +1654,8 @@ def main(argv=None) -> None:
     dias_2d = entero(float(ref_bf["elapsed_s"]) * float(ref_bf["wind_values"]) / 86400)
     veces_lo = entero(bf.loc[codes, "evaluated"].min() / solicitudes)
     veces_hi = entero(bf.loc[codes, "evaluated"].max() / solicitudes)
+    c0 = codes[0]
+    i0 = inst.loc[c0]
 
     prs = Presentation(str(ORIGEN))
     orig = list(prs.slides)
@@ -1288,11 +1673,11 @@ def main(argv=None) -> None:
         return duplicate_slide(prs, S(26))
 
     # ----------------------------------------------------------- duplicados (antes de editar los moldes)
-    s_padres = duplicate_slide(prs, S(23))
-    s_futuro = duplicate_slide(prs, S(23))
+    s_hibrido, s_aporte = duplicate_slide(prs, S(23)), duplicate_slide(prs, S(23))
+    s_modelo, s_dif, s_banco, s_ecuaciones = blanca(), blanca(), blanca(), blanca()
     s_pipe_alg, s_pipe_detalle = blanca(), blanca()
     s_protocolo, s_mapa = blanca(), blanca()
-    s_instancias = tabla()
+    s_instancias, s_ing, s_objetivos = tabla(), tabla(), tabla()
     s_justas = duplicate_slide(prs, S(5))
     s_conv, s_brecha, s_a12, s_p3, s_lectura = blanca(), blanca(), blanca(), blanca(), blanca()
     s_p1_tabla, s_p2 = tabla(), tabla()
@@ -1306,117 +1691,62 @@ def main(argv=None) -> None:
     # ==== 1. PORTADA
     s = S(1)
     set_text(s, "TextBox 7", [["Defensa de Proyecto de ", "Título"]])
-    set_notes(s, "[0:30] Buenos días. Mi nombre es Luciano Oliva y presento la defensa de mi proyecto de título. El trabajo "
-                 "es sobre metaheurísticas: tomo un problema de dimensionamiento de un sistema renovable con hidrógeno, lo uso "
-                 f"como banco de pruebas con óptimo conocido y comparo {N_ALG} algoritmos, entre ellos un híbrido, PSO con "
-                 "operadores genéticos, bajo un protocolo estadístico que se fijó antes de correr las cuatro instancias nuevas.")
+    set_notes(s, "[0:20] Buenos días. Mi nombre es Luciano Oliva y presento mi proyecto de título. El trabajo compara "
+                 f"{N_ALG} metaheurísticas, entre ellas un híbrido de PSO con operadores genéticos, en el dimensionamiento de un "
+                 "sistema renovable que produce hidrógeno verde, usando instancias cuyo óptimo exacto conozco.")
 
-    # ==== 2. ÍNDICE (5 secciones)
+    # ==== 2. ÍNDICE (5 bloques)
     s = S(2)
-    filas = [("TextBox 8", "TextBox 9", "El problema", "Qué se optimiza, por qué es difícil y qué se propuso el trabajo."),
-             ("TextBox 13", "TextBox 14", "El método: PSO+GA", "Los padres, el híbrido paso a paso y sus competidores."),
-             ("TextBox 18", "TextBox 19", "Diseño experimental", "Protocolo de siete pasos, ocho instancias y pruebas fijadas antes de I5–I8."),
-             ("TextBox 23", "TextBox 24", "Resultados", "Explorar y luego tres preguntas: por instancia, en general y entre los siete."),
-             ("TextBox 28", "TextBox 29", "Conclusiones", "Qué se puede afirmar, qué no, aporte y trabajo futuro.")]
+    filas = [("TextBox 8", "TextBox 9", "Contexto y problema", "Hidrógeno verde, intermitencia y el costo de dimensionar mal."),
+             ("TextBox 13", "TextBox 14", "Modelo matemático", "Sistema, objetivo, restricciones, instancias y por qué no basta lo exacto."),
+             ("TextBox 18", "TextBox 19", "Metaheurísticas e hibridación", "Siete competidores y el híbrido PSO+GA: qué corrige y cómo opera."),
+             ("TextBox 23", "TextBox 24", "Resultados", "Convergencia, estabilidad, pruebas estadísticas y el óptimo en ingeniería."),
+             ("TextBox 28", "TextBox 29", "Conclusiones", "Respuesta a cada objetivo, qué aportó la hibridación y trabajo futuro.")]
     for a, b, t, sub in filas:
         set_text(s, a, t)
         set_text(s, b, sub)
-    set_notes(s, "[0:30] Cinco partes. Primero el problema: qué se optimiza y por qué es difícil. Segundo, el método: el "
-                 "híbrido PSO+GA y contra quién compite. Tercero, el diseño experimental: cómo se compara de forma justa. "
-                 "Cuarto, los resultados, ordenados por tres preguntas: qué pasa en una instancia, qué pasa en general y si "
-                 "hay diferencias entre los siete algoritmos. Y quinto, las conclusiones. Al final tengo láminas de respaldo "
-                 "con las tablas completas.")
+        encoger(shape_by_name(s, b), 0.57, 9.0)
+    set_notes(s, "[0:20] Cinco bloques: el contexto y el problema; el modelo matemático; las metaheurísticas y el híbrido; "
+                 "los resultados, que son el núcleo; y las conclusiones, donde respondo cada objetivo. Después del cierre hay "
+                 "láminas de respaldo con las ecuaciones, los hiperparámetros y la sensibilidad.")
 
     # ======================================================================================
-    # SECCIÓN 1 · EL PROBLEMA
+    # BLOQUE 1 · CONTEXTO Y PROBLEMA
     # ======================================================================================
-    # ==== 3. DIVISOR 01 (ex 3)
-    divisor(S(3), 1, "El problema",
-            "Qué decisión se optimiza, con qué restricciones y por qué es un buen banco de pruebas para metaheurísticas.",
-            ["Contexto y pregunta de investigación", "Qué se optimiza: minimizar el LCOE", "Por qué es difícil", "Objetivos"],
-            "[0:10] Parto por el problema.")
-
-    # ==== 4. CONTEXTO Y PREGUNTA DE INVESTIGACIÓN (ex 4)
+    # ==== 3. CONTEXTO, COSTO DE DIMENSIONAR MAL Y PREGUNTA (ex 4)
     s = S(4)
-    titulo(s, "EL PROBLEMA · CONTEXTO", "Del hidrógeno verde a una pregunta de búsqueda")
+    qd = dimensionar_mal(d)
+    titulo(s, K1, "Hidrógeno verde con un recurso intermitente")
     set_text(s, "TextBox 6", "Hidrógeno verde con recurso variable")
-    set_text(s, "TextBox 7", "Viento y sol alimentan un electrolizador; como no coinciden en el tiempo, una batería suaviza la entrega.")
-    set_text(s, "TextBox 9", "Dimensionar es optimizar")
-    set_text(s, "TextBox 10", "Cuánta capacidad eólica, fotovoltaica, de electrólisis y de batería instalar define el costo de la energía.")
+    set_text(s, "TextBox 7", "Viento y sol alimentan un electrolizador, pero no coinciden en el tiempo: una batería suaviza la entrega y el excedente se vende a la red.")
+    set_text(s, "TextBox 9", "Dimensionar mal cuesta")
+    set_text(s, "TextBox 10", frase_dimensionar_mal(d))
     set_text(s, "TextBox 12", "El desafío es de búsqueda")
-    set_text(s, "TextBox 13", "Cada diseño se evalúa simulando un año completo: sin fórmula ni gradiente, es terreno de metaheurísticas.")
+    set_text(s, "TextBox 13", "Cada diseño se evalúa simulando un año hora a hora: sin fórmula ni gradiente, es terreno de metaheurísticas.")
+    for caja in ("TextBox 7", "TextBox 10", "TextBox 13"):
+        encoger(shape_by_name(s, caja), 0.8, 9.5)
     set_text(s, "TextBox 15", "Pregunta de investigación")
     set_text(s, "TextBox 16", "¿Aporta algo hibridar PSO y GA?")
     set_text(s, "TextBox 17", [f"Con el mismo presupuesto, pequeño, de {PRESUPUESTO} solicitudes por corrida, ¿un híbrido PSO+GA llega al óptimo exacto con más fiabilidad que PSO, que GA y que la búsqueda aleatoria?",
                                f"Banco de pruebas: el sistema WPEB de Li et al. (2024), en {N_INST} instancias.",
-                               "Foco: las metaheurísticas y cómo se comparan, no la ingeniería eléctrica."])
-    set_notes(s, "[1:10] El contexto, breve. El hidrógeno verde se produce con electricidad renovable; como el viento y el sol "
-                 "no coinciden en el tiempo, se combinan con una batería. Dimensionar ese sistema es decidir cuánta capacidad "
-                 "instalar de cada componente, y esa decisión define el costo de la energía. Lo que me interesa como "
-                 "informático es que eso es un problema de optimización difícil: cada diseño se evalúa simulando un año "
-                 "completo, no hay fórmula ni gradiente, y por eso se resuelve con metaheurísticas. Uso como banco de pruebas "
-                 "el sistema publicado por Li y colaboradores en 2024. Y la pregunta de investigación es de método: con un "
-                 f"presupuesto idéntico y pequeño de {PRESUPUESTO} solicitudes por corrida, ¿un híbrido de PSO y GA alcanza el "
-                 "óptimo exacto con más fiabilidad que los dos métodos de los que parte y que una búsqueda aleatoria? Por "
-                 "fiabilidad entiendo la distribución de la brecha final en las corridas independientes, no una tasa de acierto "
-                 "con un umbral fijo, porque el orden por tasa de acierto cambia según el umbral. El foco "
-                 "de la defensa está en las metaheurísticas y en cómo se comparan, no en el detalle eléctrico.")
+                               "Foco: las metaheurísticas y cómo se comparan."])
+    set_notes(s, "[1:20] El hidrógeno verde se produce por electrólisis con electricidad renovable. El viento y el sol son "
+                 "intermitentes y no coinciden en el tiempo, así que el sistema combina eólica, fotovoltaica, un electrolizador "
+                 "y una batería, y vende a la red lo que sobra, con un tope anual. Dimensionar es decidir cuánto instalar de "
+                 f"cada componente, y equivocarse cuesta, pero no de forma simétrica: en {qd['c']}, con el electrolizador más "
+                 f"chico que admite un diseño factible, {num(qd['e_lo'], 0)} megavatios, el mejor costo sube un {num(qd['sube_lo'], 1)} "
+                 f"por ciento; con {num(qd['e_hi'], 0)} megavatios, apenas un {num(qd['sube_hi'], 1)}. Y aun en el óptimo el "
+                 f"electrolizador trabaja al {pct(qd['cf'], 0).replace(' %', ' por ciento')} de su capacidad, porque el recurso es "
+                 "intermitente. Lo que me interesa como informático es que cada diseño se evalúa simulando un año completo, "
+                 "hora a hora: no hay fórmula ni gradiente. Por eso la pregunta de investigación es de método: con el mismo "
+                 f"presupuesto pequeño de {PRESUPUESTO} solicitudes por corrida, ¿un híbrido de PSO y GA llega al óptimo exacto "
+                 "con más fiabilidad que sus dos padres y que una búsqueda aleatoria? Por fiabilidad entiendo la distribución "
+                 "de la brecha final en corridas independientes. El banco de pruebas es el sistema publicado por Li y "
+                 "colaboradores en 2024.")
 
-    # ==== 5. QUÉ SE OPTIMIZA (ex 9)
-    s = S(9)
-    titulo(s, "EL PROBLEMA · FORMULACIÓN", "Cuatro decisiones para minimizar el LCOE")
-    set_text(s, "TextBox 7", "W (continua)")
-    set_text(s, "TextBox 10", "P = Ctot − W")
-    set_text(s, "TextBox 15", "nE módulos → H₂")
-    set_text(s, "TextBox 18", "BP y duración k")
-    set_text(s, "TextBox 21", "venta ≤ AGSRmáx")
-    set_text(s, "TextBox 27", [["Caja negra: ", "el LCOE y la venta a red salen de simular 8.760 h; no hay fórmula ni gradiente."],
-                               ["Comparación de diseños: ", "primero factibilidad, luego menor LCOE (reglas de Deb)."]])
-    set_text(s, "TextBox 31", [["x = (W, nE, BP, k)", "  → una continua y tres discretas"]])
-    set_text(s, "TextBox 32", "Restricciones")
-    set_text(s, "TextBox 33", [["C", "1 ", "Capacidad renovable total fija: W + P = Ctot"],
-                               ["C", "2 ", "Catálogos: nE entero, BP en pasos fijos, k de una lista"],
-                               ["C", "3 ", "Operación válida en cada hora del año"],
-                               ["C", "4 ", "Venta anual a la red ≤ AGSRmáx (se conoce al terminar la simulación)"]])
-    set_notes(s, "[1:20] Esto es lo que se optimiza. Una planta con una capacidad renovable total fija, que se reparte entre "
-                 "eólica y fotovoltaica. La electricidad alimenta un electrolizador que produce hidrógeno, una batería guarda "
-                 "excedentes y lo que sobra se vende a la red, con un tope anual. Para la optimización importan cuatro "
-                 "decisiones: cuánta capacidad eólica, que es una variable continua; cuántos módulos de electrolizador, que es "
-                 "un entero; y la potencia y la duración de la batería, que se eligen de un catálogo. Una variable continua y "
-                 "tres discretas. El objetivo es minimizar el costo nivelado de la energía, el LCOE. Las restricciones: la "
-                 "capacidad total fija, los catálogos, que la operación sea válida en cada hora, y que la venta anual a la red "
-                 "no supere un límite. Lo importante para lo que sigue: ni el LCOE ni la venta a red tienen fórmula; salen de "
-                 "simular el año completo. Para el optimizador es una caja negra, y dos diseños se comparan con las reglas de "
-                 "Deb: primero factibilidad, después costo.")
-
-    # ==== 6. POR QUÉ ES DIFÍCIL (ex 5)
-    s = S(5)
-    c_min, c_max = cuota.idxmin(), cuota.idxmax()
-    titulo(s, "EL PROBLEMA · DIFICULTAD", "Por qué es difícil: tres obstáculos")
-    set_text(s, "TextBox 6", "8.760 h")
-    set_text(s, "TextBox 7", "Evaluación costosa")
-    set_text(s, "TextBox 8", "Cada diseño exige simular el año hora a hora, porque la batería acopla una hora con la siguiente. Sin gradiente: el presupuesto se cuenta en simulaciones.")
-    set_text(s, "TextBox 10", pct(cuota.min(), 1))
-    set_text(s, "TextBox 11", "Factibilidad estrecha")
-    set_text(s, "TextBox 12", f"de los diseños enumerados cumple el límite de venta a red en {c_min}; en la más holgada ({c_max}) llega a {pct(cuota.max(), 1)}. "
-                              f"En {borde} de {len(codes)} instancias el óptimo usa más del 99 % de ese límite.")
-    set_text(s, "TextBox 14", "1 + 3")
-    set_text(s, "TextBox 15", "Dominio mixto")
-    set_text(s, "TextBox 16", "Una variable continua y tres de catálogo: propuestas distintas se decodifican al mismo diseño y gastan evaluaciones repetidas.")
-    set_text(s, "TextBox 17", [["Consecuencia: ", "pocas evaluaciones, sin gradiente y un óptimo pegado a una restricción; explorar y explotar compiten por el presupuesto."]])
-    set_notes(s, "[1:00] ¿Por qué es difícil? Tres obstáculos. Uno: evaluar es caro. Cada diseño exige simular las 8.760 horas "
-                 "del año, así que el presupuesto se cuenta en simulaciones. Dos: la región factible es estrecha. La fuerza "
-                 f"bruta muestra que en la instancia más restrictiva, {c_min}, solo {pct(cuota.min(), 1)} de los diseños cumple "
-                 f"el límite de venta a la red, y en la más holgada, {c_max}, {pct(cuota.max(), 1)}; además, en {borde} de las "
-                 f"{len(codes)} instancias el óptimo queda pegado a ese límite. Tres: el dominio es mixto, una variable continua "
-                 "y tres de catálogo, y propuestas distintas se decodifican al mismo diseño, lo que gasta evaluaciones "
-                 "repetidas. La consecuencia es que un optimizador tiene pocas evaluaciones para explorar una región estrecha "
-                 "y afinar sobre un borde: explorar y explotar compiten por el presupuesto, que es justo lo que un híbrido "
-                 "pretende equilibrar.")
-
-    # ==== 7. OBJETIVOS (ex 7)
+    # ==== 4. OBJETIVOS (ex 7)
     s = S(7)
-    titulo(s, "EL PROBLEMA · OBJETIVOS", "Objetivo general y objetivos específicos")
+    titulo(s, K1, "Objetivo general y objetivos específicos")
     set_text(s, "TextBox 6", "Desarrollar y validar un marco metodológico para implementar y comparar metaheurísticas, clásicas e híbridas, en el dimensionamiento óptimo de sistemas renovables con hidrógeno verde, sustentando las conclusiones en evidencia experimental replicada y auditable.")
     set_text(s, "TextBox 7", "El problema")
     set_text(s, "TextBox 8", ["1. Analizar el modelo: variables, objetivo y restricciones",
@@ -1430,76 +1760,123 @@ def main(argv=None) -> None:
                                "7. Determinar la sensibilidad a restricciones y supuestos de datos"])
     set_notes(s, "[0:50] El objetivo general es desarrollar y validar un marco metodológico para implementar y comparar "
                  "metaheurísticas, clásicas e híbridas, en este problema, con conclusiones sustentadas en evidencia replicada "
-                 "y auditable. Los siete objetivos específicos se ordenan en tres grupos. Los cuatro primeros construyen el "
-                 "problema: analizar el modelo, implementar y verificar el simulador, evaluar sus supuestos y formular las "
-                 "instancias con su óptimo exacto. El quinto es el método y la comparación: las metaheurísticas clásicas y el "
-                 "híbrido PSO+GA, con presupuesto idéntico y frente a una línea base. Y los dos últimos son la evidencia: "
-                 "caracterizar el desempeño con estadística y medir la sensibilidad de las conclusiones. La presentación "
-                 "sigue ese mismo orden.")
+                 "y auditable. Los siete objetivos específicos se agrupan en tres. Los cuatro primeros construyen el problema: "
+                 "analizar el modelo, implementar y verificar el simulador, evaluar sus supuestos y formular instancias con su "
+                 "óptimo exacto. El quinto es la comparación de las metaheurísticas y el híbrido, con el mismo presupuesto y "
+                 "frente a una línea base. Y los dos últimos son la evidencia: caracterizar el desempeño con estadística y medir "
+                 "la sensibilidad. Al final respondo cada uno con su evidencia.")
 
     # ======================================================================================
-    # SECCIÓN 2 · EL MÉTODO
+    # BLOQUE 2 · MODELO MATEMÁTICO
     # ======================================================================================
-    # ==== 8. DIVISOR 02 (ex 6)
-    divisor(S(6), 2, "El método: PSO+GA",
-            "Un PSO que, al cierre de cada iteración, reemplaza a sus peores partículas por hijos de los operadores del GA.",
-            ["Los padres: PSO y GA", "El híbrido en cada iteración", "Cuándo actúa cada uno", "Competidores y contrato común"],
-            "[0:10] Con el problema planteado, paso al método.")
+    # ==== 5. EL SISTEMA Y SUS CUATRO DECISIONES (ex 9)
+    s = S(9)
+    titulo(s, K2, "El sistema y sus cuatro decisiones")
+    set_text(s, "TextBox 7", "W (continua)")
+    set_text(s, "TextBox 10", "P = Ctot − W")
+    set_text(s, "TextBox 15", "nE módulos → H₂")
+    set_text(s, "TextBox 18", "BP y duración k")
+    set_text(s, "TextBox 21", "venta ≤ AGSRmáx")
+    set_text(s, "TextBox 27", [["Despacho horario: ", "prioridad fija; la energía va primero al electrolizador, el excedente carga la batería y el resto se vende a la red."],
+                               ["Cada simulación entrega: ", "LCOE, AGSR, H₂ producido y factor de planta."]])
+    set_text(s, "TextBox 29", "Variables de decisión")
+    set_text(s, "TextBox 30", "x = (W, nE, BP, k)")
+    set_text(s, "TextBox 31", [["1 continua + 3 de catálogo", "  → {} catálogos por W".format(entero(i0["n_catalogs"]))]])
+    set_text(s, "TextBox 32", f"Dominio en {c0}")
+    durs = ", ".join(str(x).strip() for x in str(i0["durations_h"]).split("/"))
+    set_text(s, "TextBox 33", [["W", " ", "∈ [0, {c}] MW eólica; la FV completa: P = {c} − W".format(c=num(i0["total_capacity_mw"], 0))],
+                               ["nE", " ", "∈ {{{}, …, {}}} módulos de {} MW → E = {}–{} MW".format(
+                                   int(i0["min_units"]), int(i0["max_units"]), num(i0["electrolyzer_unit_mw"], 0),
+                                   num(i0["electrolyzer_min_mw"], 0), num(i0["electrolyzer_max_mw"], 0))],
+                               ["BP", " ", "∈ {{0, {}, …, {}}} MW de potencia de batería".format(
+                                   num(i0["battery_step_mw"], 0), num(i0["battery_max_mw"], 0))],
+                               ["k", " ", "duración de la batería ∈ {{{}}} h".format(durs)]])
+    encoger(shape_by_name(s, "TextBox 33"), 1.25, 9.0)
+    set_notes(s, "[1:00] Este es el sistema. Una capacidad renovable total fija se reparte entre eólica y fotovoltaica; todo "
+                 "llega a un bus que alimenta primero al electrolizador; el excedente carga la batería y el resto se vende a "
+                 "la red. Las decisiones son cuatro: la capacidad eólica, que es continua, y con ella queda fijada la "
+                 f"fotovoltaica; el número de módulos del electrolizador, de {num(i0['electrolyzer_unit_mw'], 0)} megavatios cada "
+                 f"uno; la potencia de la batería, en pasos de {num(i0['battery_step_mw'], 0)}; y su duración, de una lista. Una "
+                 f"continua y tres de catálogo: {entero(i0['n_catalogs'])} catálogos por cada valor de W. Cada simulación del año "
+                 "entrega el costo, la fracción vendida a la red, el hidrógeno producido y el factor de planta.")
 
-    # ==== 9. LOS PADRES PSO Y GA (molde 23)
-    s = s_padres
-    titulo(s, "EL MÉTODO · LOS PADRES", "Qué se conserva de PSO y qué se toma de GA")
-    set_text(s, "TextBox 6", "PSO: el bucle que se conserva")
-    set_text(s, "TextBox 7", [f"Enjambre de {POB} partículas con memoria personal (pbest) y social (gbest)",
-                              "Constricción de Clerc y Kennedy: χ = 0,729, c1 = c2 = 1,49445",
-                              "Velocidad acotada al 20 % del rango de cada variable",
-                              f"{ITER} iteraciones × {POB} = {PRESUPUESTO} solicitudes; sin ningún cambio en el híbrido"])
-    set_text(s, "TextBox 9", "GA: los operadores que se inyectan")
-    set_text(s, "TextBox 10", ["Selección por torneo de tamaño 3",
-                               "Cruce BLX-α con α = 0,5 y probabilidad 0,9",
-                               "Mutación gaussiana por gen: p = 0,1, σ = 10 % del rango",
-                               "Los mismos valores que usa el GA puro: nada se reajusta para el híbrido"])
-    set_notes(s, "[1:00] El híbrido tiene dos padres, y ninguno se modifica. Del PSO se conserva el bucle completo: un enjambre "
-                 f"de {POB} partículas, cada una con su mejor posición personal y la mejor del enjambre, la constricción de Clerc "
-                 "y Kennedy y la velocidad acotada. Del GA se toman sus tres operadores, selección por torneo, cruce BLX-alfa "
-                 "y mutación gaussiana, con exactamente los mismos valores que usa el GA puro que compite en el experimento. "
-                 "Nada se reajusta para el híbrido; los valores son los canónicos de la literatura y se fijaron antes de ver "
-                 "resultados. Esto importa para leer las dos comparaciones, que no preguntan lo mismo. Frente a PSO, la única "
-                 "diferencia es el componente inyectado, así que ese contraste funciona como una ablación en bloque. Frente a "
-                 "GA, el híbrido usa los mismos operadores con los mismos valores, pero dentro de otra dinámica de búsqueda: ese "
-                 "contraste dice si los operadores rinden más dentro del enjambre, no el efecto de una pieza aislada. Y en "
-                 "ninguno de los dos casos la diferencia puede venir de un reajuste de parámetros.")
+    # ==== 6. EL MODELO EN UNA VISTA (lámina en blanco + figura)
+    s = s_modelo
+    titulo(s, K2, "El modelo en una vista: minimizar el LCOE con cinco restricciones")
+    add_fig(s, "pres_modelo.png", 0.5, 1.05)
+    for x, cab, texto in ((0.5, "Confiabilidad sin LPSP",
+                           "No hay una demanda que abastecer: la confiabilidad entra como balance exacto en cada hora (C1) y como tope anual de venta a la red (C5)."),
+                          (5.1, "Caja negra",
+                           "C1 y C4 los impone el despacho; C2 y C3, el dominio; C5 solo se conoce al terminar el año. Dos diseños se comparan por reglas de Deb: factibilidad y luego LCOE.")):
+        add_box(s, x, 3.72, 4.4, 1.0, [], fill=LIGHT, name="Modelo tarjeta " + cab[:5])
+        add_label(s, x + 0.15, 3.77, 4.1, 0.28, [[cab, ""]], size=11, color=NAVY)
+        add_label(s, x + 0.15, 4.06, 4.1, 0.62, [texto], size=9.5, ajustar=True, minimo=8.5)
+    set_notes(s, "[1:10] El modelo en una vista. Se minimiza el costo nivelado de la energía, el LCOE: el costo anualizado "
+                 "del sistema dividido por la energía útil del año, la que va al electrolizador más la vendida. Las "
+                 "restricciones son cinco. C1, el balance de potencia en cada hora. C2, la capacidad renovable total fija. C3, "
+                 "el tamaño del electrolizador. C4, la operación: el estado de carga y la potencia de la batería, y la carga "
+                 "mínima del electrolizador. Y C5, la venta anual a la red no puede superar un tope. Una aclaración: no uso "
+                 "una probabilidad de pérdida de carga, porque no hay una demanda que abastecer; la confiabilidad entra como "
+                 "balance exacto y como tope de venta. Lo importante para el optimizador es la columna de la derecha: C1 y C4 "
+                 "las impone el despacho, C2 y C3 el dominio, pero C5 solo se sabe al terminar de simular el año. Es una caja "
+                 "negra con una restricción que se verifica a posteriori, y dos diseños se comparan con las reglas de Deb: "
+                 "primero factibilidad, después costo.")
 
-    # ==== 10. PIPELINE DE PSO+GA (lámina en blanco + formas)
-    s = s_pipe_alg
-    titulo(s, "EL MÉTODO · EL HÍBRIDO", "Qué hace PSO+GA en cada iteración")
-    dibujar_pipeline_psoga(s)
-    set_notes(s, f"[1:30] Este es el algoritmo. La fila de arriba es el PSO sin cambios: se inicializan {POB} partículas; se "
-                 "evalúa cada una decodificando el vector y simulando el año completo, lo que cuenta una solicitud; se "
-                 "actualizan la memoria personal y la global; y las partículas se mueven. La fila de abajo es lo que añade el "
-                 f"híbrido, la inyección genética: se toman las {HIJOS} partículas de peor mérito en esa iteración, se eligen "
-                 "padres por torneo sobre las mejores posiciones personales del enjambre, se cruzan con BLX-alfa, se mutan con "
-                 f"la gaussiana del GA, y los hijos reemplazan a esas {HIJOS} partículas con velocidad cero y sin memoria. El "
-                 f"ciclo se repite hasta completar exactamente {PRESUPUESTO} solicitudes, las mismas que el PSO puro, y la "
-                 f"salida es el mejor diseño encontrado. Dos garantías: un contrato de presupuesto impide pedir la solicitud "
-                 f"{PRESUPUESTO + 1}, y ni el PSO ni los operadores del GA se tocan.")
+    # ==== 7. OCHO INSTANCIAS: EN QUÉ SE DIFERENCIAN (lámina en blanco + formas)
+    s = s_dif
+    titulo(s, K2, "{} instancias: una variación por vez respecto de {}".format(d["n_inst"], c0))
+    qi = dibujar_instancias(s, d)
+    ti = qi["tab"]
+    var_txt = ""
+    if qi["variantes"]:
+        var, base = qi["variantes"][0]
+        var_txt = (f" Y {var} es {base} con catálogos más finos: el mismo sistema con un espacio discreto "
+                   f"{num(float(ti.loc[var, 'n_catalogs']) / float(ti.loc[base, 'n_catalogs']), 0)} veces mayor.")
+    set_notes(s, f"[1:00] Para comparar algoritmos no basta una instancia: armé {d['n_inst']}, todas variaciones de {c0}, "
+                 f"la de referencia, con {num(ti.loc[c0, 'total_capacity_mw'], 0)} megavatios y un límite de venta a la red de "
+                 f"{num(ti.loc[c0, 'agsr_max'], 2)}. La matriz las ordena por lo que cambia. Las filas cambian el límite de venta "
+                 f"a la red, y con él la región factible: en {qi['c_max']}, el {pct(ti.loc[qi['c_max'], 'share'], 0).replace(' %', '')} "
+                 f"por ciento de los diseños es factible; en {qi['c_min']}, solo el {pct(ti.loc[qi['c_min'], 'share'], 1).replace(' %', '')}. "
+                 "Las columnas cambian la escala de la planta, y con ella el rango del electrolizador y el número de "
+                 f"catálogos, de {entero(qi['cat_lo'])} a {entero(qi['cat_hi'])} por cada valor de W." + var_txt
+                 + " Lo demás no cambia: sitio, año, costos, despacho y presupuesto. Así, si un algoritmo se comporta "
+                 "distinto en una instancia, la causa está declarada. Y cada una tiene su óptimo exacto, que es lo que veremos "
+                 "en la lámina siguiente.")
 
-    # ==== 11. UNA ITERACIÓN EN DETALLE (lámina en blanco + formas)
-    s = s_pipe_detalle
-    titulo(s, "EL MÉTODO · UNA ITERACIÓN EN DETALLE", "Cuándo actúa PSO y cuándo actúa GA")
-    dibujar_detalle_psoga(s)
-    set_notes(s, "[1:10] Esta lámina responde cuándo actúa cada uno. Dentro de una iteración, primero PSO: se evalúan las "
-                 f"{POB} partículas, que son las {POB} solicitudes de la iteración; se actualizan las memorias; y las {POB} se "
-                 f"mueven con la velocidad. Solo entonces actúa GA, y sobre {HIJOS} partículas: las de peor mérito en esa "
-                 "iteración. Los hijos no gastan solicitudes al crearse; se evalúan al inicio de la iteración siguiente, "
-                 f"dentro de las {POB}. En toda la corrida, de las {PRESUPUESTO} solicitudes, {POB} son la población inicial, "
-                 f"{(ITER - 1) * (POB - HIJOS)} son posiciones movidas por el PSO y {(ITER - 1) * HIJOS} son hijos del GA. "
-                 "Es decir, tres de cada cuatro evaluaciones siguen siendo del enjambre: conviene tener esa proporción "
-                 "presente al leer los resultados.")
+    # ==== 7. POR QUÉ NO BASTA UN MÉTODO EXACTO (ex 5)
+    s = S(5)
+    c_min, c_max = cuota.idxmin(), cuota.idxmax()
+    titulo(s, K2, "Por qué no basta un método exacto")
+    set_text(s, "TextBox 6", "8.760 h")
+    set_text(s, "TextBox 7", "Evaluación costosa")
+    set_text(s, "TextBox 8", "Cada diseño exige simular el año hora a hora: la batería acopla una hora con la siguiente. Sin gradiente, y con una variable continua junto a tres de catálogo.")
+    set_text(s, "TextBox 10", pct(cuota.min(), 1))
+    set_text(s, "TextBox 11", "Factibilidad estrecha")
+    set_text(s, "TextBox 12", f"de los diseños cumple el límite de venta a red en {c_min}; en {c_max}, {pct(cuota.max(), 1)}. "
+                              f"En {borde} de {len(codes)} instancias el óptimo usa más del 99 % de ese límite.")
+    set_text(s, "TextBox 14", num(float(ref_bf["evaluated"]) / 1e6, 1) + " M")
+    set_text(s, "TextBox 15", "La enumeración no escala")
+    set_text(s, "TextBox 16", f"diseños en {c0}, y entre {bf_min_lo} y {bf_min_hi} min por instancia. Con una segunda variable continua, solo {c0} tomaría unos {dias_2d} días.")
+    set_text(s, "TextBox 17", [["Fuerza bruta = regla de medir, no alternativa: ",
+                                f"una corrida usa {solicitudes} solicitudes, entre {veces_lo} y {veces_hi} veces menos, y tarda unos {seg_corrida} s."]])
+    encoger(shape_by_name(s, "TextBox 17"), 0.78, 10.0)
+    set_notes(s, "[1:00] ¿Por qué no resolverlo de forma exacta? Primero, evaluar es caro: cada diseño exige simular las "
+                 "8.760 horas, sin gradiente, y el dominio mezcla una variable continua con tres de catálogo. Segundo, la "
+                 f"región factible es estrecha: en {c_min} solo {pct(cuota.min(), 1)} de los diseños cumple el límite de venta a "
+                 f"la red, y en {borde} de las {len(codes)} instancias el óptimo queda pegado a ese límite. Tercero, la "
+                 "enumeración no escala: aquí es posible solo porque hay una variable continua y catálogos pequeños, y aun así "
+                 f"son unos {num(float(ref_bf['evaluated']) / 1e6, 1)} millones de diseños y entre {bf_min_lo} y {bf_min_hi} "
+                 "minutos por instancia. Con una segunda variable continua, por ejemplo liberando la capacidad total, solo "
+                 f"{c0} tomaría unos {dias_2d} días. Por eso uso la fuerza bruta como regla de medir, para conocer el óptimo, y "
+                 f"no como alternativa: una corrida usa {solicitudes} solicitudes, entre {veces_lo} y {veces_hi} veces menos, y "
+                 f"tarda unos {seg_corrida} segundos.")
 
-    # ==== 12. COMPETIDORES Y CONTRATO COMÚN (ex 12)
+    # ======================================================================================
+    # BLOQUE 3 · METAHEURÍSTICAS E HIBRIDACIÓN
+    # ======================================================================================
+    # ==== 8. COMPETIDORES Y CONTRATO COMÚN (ex 12)
     s = S(12)
-    titulo(s, "EL MÉTODO · COMPETIDORES", "Siete competidores bajo un mismo contrato")
+    titulo(s, K3, "Siete competidores bajo un mismo contrato")
     for caja, valor, leyenda in (("TextBox 5", str(N_ALG), "algoritmos en competencia"),
                                  ("TextBox 7", str(len(CLASICAS)), "metaheurísticas clásicas"),
                                  ("TextBox 9", "1", "híbrido: PSO+GA"),
@@ -1532,123 +1909,96 @@ def main(argv=None) -> None:
                                f"{PRESUPUESTO} solicitudes por corrida; los duplicados cuentan",
                                "Factibilidad por reglas de Deb, sin penalizaciones",
                                "Hiperparámetros canónicos, fijados a priori"])
-    set_notes(s, f"[1:10] El híbrido compite contra seis algoritmos. Cinco metaheurísticas clásicas: GWO, PSO, GA, SHO y WOA; "
-                 "dos de ellas, PSO y GA, son sus padres. Y una búsqueda aleatoria, RANDOM, que es la línea base: sin ella no "
-                 "se puede saber si un algoritmo aprende o solo muestrea. Los colores de esta lista son los mismos de todos "
-                 "los gráficos que siguen. Los siete trabajan bajo el mismo contrato: el mismo simulador y la misma función "
-                 f"objetivo, la misma codificación del dominio mixto, {PRESUPUESTO} solicitudes por corrida contando los "
-                 "diseños repetidos, la factibilidad tratada con las reglas de Deb y los hiperparámetros canónicos de cada "
-                 "método, fijados antes de ver resultados. Lo único que cambia entre competidores es el operador de búsqueda. "
+    set_notes(s, "[1:00] El panorama de las metaheurísticas base. Son cinco clásicas de población: GWO, PSO, GA, SHO y WOA; "
+                 "PSO y GA son los padres del híbrido. Y una búsqueda aleatoria, RANDOM, como línea base: sin ella no se "
+                 "puede saber si un algoritmo aprende o solo muestrea. Los colores de esta lista son los de todos los gráficos. "
+                 "Los siete trabajan bajo el mismo contrato: el mismo simulador, la misma codificación, "
+                 f"{PRESUPUESTO} solicitudes por corrida contando los diseños repetidos, factibilidad por reglas de Deb e "
+                 "hiperparámetros canónicos fijados antes de ver resultados. Lo único que cambia es el operador de búsqueda. "
                  "[Si preguntan por qué GWO, WOA y SHO, si se los ha criticado como metáforas sin novedad:] Es una crítica "
                  "conocida: Sörensen en 2015 y, en 2023, Camacho-Villalón, Dorigo y Stützle, que muestran que GWO y WOA "
-                 "reutilizan ideas de PSO. Por eso no los incluyo por su metáfora ni por su novedad, sino por sus mecanismos, "
-                 "y los describo por sus ecuaciones. De hecho, los tres comparten la misma regla de cerco y difieren en la "
-                 "guía y en el calendario de contracción. Y los evalúo con el mismo presupuesto, la misma línea base y el "
-                 "óptimo exacto, que es lo que piden las guías metodológicas del área.")
+                 "reutilizan ideas de PSO. Por eso no los incluyo por su metáfora, sino por sus mecanismos, y los evalúo con el "
+                 "mismo presupuesto, la misma línea base y el óptimo exacto.")
+
+    # ==== 9. EL HÍBRIDO 1/2: QUÉ DEBILIDAD CORRIGE (molde 23)
+    s = s_hibrido
+    titulo(s, K3, "El híbrido PSO+GA: qué debilidad pretende corregir")
+    for nombre in ("Rounded Rectangle 5", "Rounded Rectangle 8"):
+        shape_by_name(s, nombre).height = Inches(2.5)
+    set_text(s, "TextBox 6", "PSO: explota rápido, pero se estanca")
+    set_text(s, "TextBox 7", ["Memoria personal (pbest) y social (gbest): avanza rápido hacia lo mejor conocido",
+                              "Debilidad: el enjambre se contrae y deja de generar candidatos lejanos",
+                              f"Se conserva su bucle completo: {POB} partículas y constricción de Clerc–Kennedy"])
+    set_text(s, "TextBox 9", "GA: explora, pero sin dirección")
+    set_text(s, "TextBox 10", ["Torneo, cruce BLX-α y mutación gaussiana generan candidatos nuevos",
+                               "Debilidad: no tiene una memoria direccional que acelere el avance",
+                               "Se toman sus tres operadores, con los mismos valores del GA puro"])
+    for nombre in ("TextBox 7", "TextBox 10"):
+        caja = shape_by_name(s, nombre)
+        caja.height = Inches(1.9)
+        set_size(caja, 12)
+        encoger(caja, 1.9, 10)
+    pct_hijos = pct((ITER - 1) * HIJOS / PRESUPUESTO, 0)
+    add_box(s, 0.5, 3.74, 9.0, 0.98, [], fill=BROWN, name="Hibrido franja")
+    add_label(s, 0.7, 3.82, 8.6, 0.84, [
+        ["Hipótesis de PSO+GA: ", f"en cada iteración, las {HIJOS} peores partículas se reemplazan por hijos del GA. El enjambre "
+                                  f"sigue explotando y los hijos reinyectan diversidad: {pct_hijos} de las solicitudes son hijos y el resto sigue al enjambre."]],
+        size=12, color="FFFFFF", ajustar=True, minimo=10)
+    set_notes(s, "[1:10] ¿Por qué hibridar PSO y GA? Porque fallan de formas complementarias. PSO explota rápido: cada "
+                 "partícula recuerda su mejor posición y la del enjambre, y avanza hacia ellas. Su debilidad es que el enjambre "
+                 "se contrae alrededor de lo mejor conocido y deja de generar candidatos lejanos: se estanca. GA explora: el "
+                 "cruce y la mutación generan candidatos nuevos, pero no tiene una memoria direccional que acelere el avance. "
+                 "La hipótesis del híbrido es que inyectar diversidad estructurada dentro del enjambre corrige el estancamiento "
+                 f"sin perder la velocidad. Concretamente, en cada iteración las {HIJOS} peores partículas se reemplazan por "
+                 f"hijos del GA. Así se reparte el presupuesto: {pct_hijos.replace(' %', ' por ciento')} de las solicitudes son "
+                 "hijos y el resto sigue al enjambre. Y ningún padre se modifica: mismos hiperparámetros que sus versiones "
+                 "puras, así que frente a PSO la comparación funciona como una ablación en bloque, y la diferencia no puede "
+                 "venir de un reajuste.")
+
+    # ==== 10. EL HÍBRIDO 2/2: FLUJO (lámina en blanco + formas)
+    s = s_pipe_alg
+    titulo(s, K3, "Cómo opera PSO+GA en cada iteración")
+    dibujar_pipeline_psoga(s)
+    set_notes(s, "[1:20] El diagrama muestra en qué etapa actúa cada uno y qué información se pasan. Arriba, en azul, el "
+                 f"bucle de PSO sin cambios: se inicializan {POB} partículas; se evalúa cada una decodificando el vector y "
+                 "simulando el año, lo que cuenta una solicitud; se actualizan la memoria personal y la global; y las "
+                 "partículas se mueven. Abajo, en marrón, lo que añade el híbrido: se toman las "
+                 f"{HIJOS} partículas de peor mérito y se eligen padres por torneo sobre las mejores posiciones personales. Es "
+                 "decir, el GA recibe del enjambre su memoria; cruza con BLX-alfa, muta con la gaussiana del GA y devuelve "
+                 f"{HIJOS} hijos que reemplazan a las peores, con velocidad cero y sin memoria. Los hijos se evalúan al inicio "
+                 f"de la iteración siguiente, dentro de las mismas {POB} solicitudes. El ciclo termina al completar exactamente "
+                 f"{PRESUPUESTO} solicitudes, las mismas que el PSO puro, y un contrato de presupuesto impide pedir una más.")
 
     # ======================================================================================
-    # SECCIÓN 3 · DISEÑO EXPERIMENTAL
+    # BLOQUE 4 · RESULTADOS
     # ======================================================================================
-    # ==== 13. DIVISOR 03 (ex 8)
-    divisor(S(8), 3, "Diseño experimental",
-            "Cómo se compara de forma justa: un protocolo de siete pasos con las decisiones estadísticas fijadas antes de correr las instancias nuevas.",
-            ["Protocolo en siete pasos", "Ocho instancias con óptimo exacto", "Condiciones justas", "Hipótesis y mapa de decisión"],
-            "[0:10] Ahora, cómo se compara.")
-
-    # ==== 14. PROTOCOLO EN 7 PASOS (lámina en blanco + formas)
+    # ==== 11. PROTOCOLO EN 7 PASOS (lámina en blanco + formas)
     s = s_protocolo
-    titulo(s, "DISEÑO EXPERIMENTAL · PROTOCOLO", "Siete pasos para separar el algoritmo del azar")
+    titulo(s, K4 + " · PROTOCOLO", "Siete pasos para separar el algoritmo del azar")
     dibujar_protocolo(s, d)
-    set_notes(s, "[1:10] La comparación sigue un protocolo de siete pasos, el de la guía de comparación estadística de "
-                 "algoritmos estocásticos de mi profesor guía. Uno, diseñar: instancias, réplicas, semillas y el mismo "
-                 f"presupuesto; aquí son {N_INST} instancias, {R_DISENO} réplicas y {PRESUPUESTO} solicitudes. Dos, preguntar: las "
-                 f"hipótesis y el nivel de significación se fijaron antes de correr las instancias nuevas, I5 a I8; contrastes bilaterales, alfa {alfa} "
-                 f"y una tolerancia de {eps} del óptimo. Tres, explorar con descriptivos y gráficos. Cuatro, elegir la prueba "
-                 "según cuántos algoritmos y cuántas instancias se comparan y si las muestras son pareadas. Cinco, cuantificar "
-                 "con un tamaño de efecto y su intervalo. Seis, corregir por comparaciones múltiples con Holm. Y siete, "
-                 "reportar todo, también lo no significativo. Las familias de contrastes también se planificaron: el híbrido "
-                 "frente a cada rival, con sus padres y RANDOM como contrastes confirmatorios.")
+    set_notes(s, "[0:50] Antes de los resultados, cómo se compara. Sigo el protocolo de siete pasos de la guía de comparación "
+                 "estadística de algoritmos estocásticos de mi profesor guía: diseñar, preguntar, explorar, elegir la prueba, "
+                 "cuantificar con un tamaño de efecto, corregir por comparaciones múltiples con Holm y reportar todo, también lo "
+                 f"no significativo. Las hipótesis, alfa {alfa} y la tolerancia de {eps} se fijaron antes de correr las "
+                 "instancias nuevas, I5 a I8. Y los contrastes se planificaron en familias: el híbrido frente a cada rival, con "
+                 "sus padres y RANDOM como contrastes confirmatorios.")
 
-    # ==== 15. OCHO INSTANCIAS Y ÓPTIMO EXACTO (molde 26)
-    s = s_instancias
-    titulo(s, "DISEÑO EXPERIMENTAL · INSTANCIAS", "Ocho instancias, cada una con su óptimo exacto")
-    que_cambia = {"I1": "referencia: 200 MW, AGSR ≤ 0,20", "I2": "límite de venta a red a la mitad",
-                  "I3": "catálogos más finos", "I4": "planta de 300 MW", "I5": "planta de 100 MW",
-                  "I6": "100 MW y límite a la mitad", "I7": "300 MW y límite a la mitad", "I8": "límite de venta a red relajado"}
-    filas = [["Inst.", "Qué cambia", "Ctot [MW]", "AGSRmáx", "Catálogos", "Diseños enumerados", "Factibles", "Óptimo [CNY/kWh]"]]
-    for c in codes:
-        filas.append([c, que_cambia.get(c, str(etiqueta[c])), num(inst.loc[c, "total_capacity_mw"], 0), num(inst.loc[c, "agsr_max"], 2),
-                      entero(bf.loc[c, "catalogs"]), entero(bf.loc[c, "evaluated"]), pct(bf.loc[c, "feasible_share"], 1),
-                      num(bf.loc[c, "optimum_lcoe_cny_per_kwh"], 5)])
-    fill_table(s, "Table 5", filas, [0.5, 2.55, 0.8, 1.0, 1.0, 1.3, 0.9, 0.95], font_pt=10, row_height_in=0.29, top_in=1.08)
-    caja = shape_by_name(s, "TextBox 6")
-    caja.top = Inches(1.08 + 0.29 * len(filas) + 0.2)
-    set_paragraphs(caja, [f"Óptimo exacto por fuerza bruta: todos los catálogos sobre W cada {paso_w} MW, {entero(bf_total)} diseños simulados en total. "
-                          "La brecha de cada corrida se mide contra un valor conocido, no contra el mejor resultado observado.",
-                          "Una variación por vez respecto de I1: límite de venta a red (I2, I8), finura de los catálogos (I3), escala (I4, I5) y sus combinaciones (I6, I7)."])
-    set_notes(s, f"[1:00] El banco de pruebas son {len(codes)} instancias del mismo problema. I1 es la de referencia. Las demás "
-                 "cambian una cosa a la vez: I2 reduce a la mitad el límite de venta a la red y I8 lo relaja; I3 refina los "
-                 "catálogos; I4 e I5 cambian la escala de la planta; e I6 e I7 combinan escala y límite. Así, si un algoritmo "
-                 "se comporta distinto en una instancia, la causa está declarada. Y lo que hace posible todo el análisis: "
-                 f"cada instancia tiene su óptimo exacto, obtenido por fuerza bruta, enumerando todos los catálogos sobre la "
-                 f"capacidad eólica con paso de {paso_w} megavatios; en total, {entero(bf_total)} diseños simulados. Por eso "
-                 "la variable de respuesta es la brecha respecto de un óptimo conocido y no respecto del mejor resultado que "
-                 "se haya visto. [Si preguntan para qué metaheurísticas si la fuerza bruta resuelve cada instancia] La "
-                 "enumeración es el instrumento de medida, no la alternativa. Es posible aquí porque hay una sola variable "
-                 "continua, catálogos pequeños y un despacho por reglas que se puede vectorizar; aun así toma entre "
-                 f"{bf_min_lo} y {bf_min_hi} minutos por instancia. Con una segunda variable continua, por ejemplo liberando "
-                 f"la capacidad total, solo {codes[0]} tardaría unos {dias_2d} días. Una corrida usa {solicitudes} solicitudes, "
-                 f"entre {veces_lo} y {veces_hi} veces menos que los diseños de la instancia, y tarda unos {seg_corrida} segundos.")
+    # ==== 12. BANCO DE PRUEBAS Y TRES PREGUNTAS (lámina en blanco + formas)
+    s = s_banco
+    rech, total_norm = normalidad(d)
+    titulo(s, K4 + " · DISEÑO", "Banco de pruebas: óptimo conocido y tres preguntas")
+    dibujar_banco_pruebas(s, d, bf_total)
+    set_notes(s, f"[1:00] El banco de pruebas son las {d['n_inst']} instancias que ya vimos, cada una con su óptimo exacto, "
+                 "así que la variable de respuesta es la brecha a un valor conocido y no al mejor que se haya visto. Son {d['n_alg']} algoritmos por {d['n_inst']} instancias por {d['replicas']} réplicas: "
+                 f"{entero(d['corridas'])} corridas, todas con {solicitudes} solicitudes. Y tres preguntas, cada una con su "
+                 "prueba. P1: en una instancia, ¿el híbrido difiere del rival? Mann-Whitney, con el tamaño de efecto A12 y Holm. "
+                 f"P2: ¿y en general, sobre las {d['n_inst']}? Wilcoxon pareado sobre las medianas. P3: ¿hay diferencias entre "
+                 "los siete? Friedman con la corrección de Iman-Davenport y, si procede, la diferencia crítica de Nemenyi. Todas "
+                 f"son pruebas de rangos, porque Shapiro-Wilk rechaza la normalidad en {rech} de {total_norm} muestras.")
 
-    # ==== 16. CONDICIONES JUSTAS (molde 5)
-    s = s_justas
-    titulo(s, "DISEÑO EXPERIMENTAL · CONDICIONES", "Mismo presupuesto y mismas reglas para todos")
-    set_text(s, "TextBox 6", str(PRESUPUESTO))
-    set_text(s, "TextBox 7", "solicitudes por corrida")
-    set_text(s, "TextBox 8", f"Las mismas para los {N_ALG}: {POB} individuos × {ITER} iteraciones. Los diseños duplicados también cuentan, y un contrato rechaza la solicitud {PRESUPUESTO + 1}.")
-    set_text(s, "TextBox 10", f"R = {R_DISENO}")
-    set_text(s, "TextBox 11", "réplicas por celda")
-    set_text(s, "TextBox 12", f"Semillas {SEMILLAS}. Cada algoritmo usa su propio flujo aleatorio: dentro de una instancia las muestras son independientes; entre instancias, pareadas.")
-    set_text(s, "TextBox 14", "A priori")
-    set_text(s, "TextBox 15", "parámetros y reglas")
-    set_text(s, "TextBox 16", "Hiperparámetros canónicos, sin reajuste para el híbrido. Factibilidad por reglas de Deb, igual para todos.")
-    total_corridas = N_ALG * N_INST * R_DISENO
-    set_text(s, "TextBox 17", [["En total: ", f"{N_ALG} algoritmos × {N_INST} instancias × {R_DISENO} réplicas = {entero(total_corridas)} corridas y {entero(total_corridas * PRESUPUESTO)} simulaciones anuales."]])
-    set_notes(s, f"[0:50] Las condiciones de la comparación. El presupuesto: {PRESUPUESTO} solicitudes de evaluación por corrida "
-                 f"para todos, {POB} individuos por {ITER} iteraciones; un diseño repetido también gasta una solicitud. Las "
-                 f"réplicas: {R_DISENO} por algoritmo e instancia, con semillas fijas. Cada algoritmo usa su propio flujo "
-                 "aleatorio, y eso decide la estadística: dentro de una instancia las muestras de dos algoritmos son "
-                 "independientes, no forman pares; entre instancias, en cambio, sí se comparan de forma pareada. Y los "
-                 f"parámetros y las reglas se fijaron a priori. En total son {entero(total_corridas)} corridas y algo más de un "
-                 "millón de simulaciones anuales.")
-
-    # ==== 17. HIPÓTESIS Y MAPA DE DECISIÓN (lámina en blanco + formas)
-    s = s_mapa
-    titulo(s, "DISEÑO EXPERIMENTAL · PRUEBAS", "Tres preguntas, tres pruebas: el mapa de decisión")
-    dibujar_mapa_decision(s, d)
-    set_notes(s, f"[1:10] Antes de mirar los datos quedaron fijadas las hipótesis y las pruebas. La hipótesis nula es que los "
-                 "algoritmos comparados tienen la misma distribución de brecha; la alternativa, que difieren, en contraste "
-                 f"bilateral, con alfa {alfa} y una tolerancia de {eps}. Y el mapa de decisión de la guía, aplicado a tres "
-                 "preguntas. P1: en una instancia, ¿el híbrido difiere del rival? Son dos algoritmos y las muestras son "
-                 "independientes, así que corresponde Mann-Whitney, con el tamaño de efecto A12 y Holm sobre las "
-                 f"{N_INST} instancias. P2: ¿y en general? Dos algoritmos sobre {N_INST} instancias, con una mediana por instancia: "
-                 "muestras pareadas, prueba de Wilcoxon de rangos con signo. P3: ¿hay diferencias entre los siete? Tres o más "
-                 "algoritmos: Friedman con la corrección de Iman-Davenport, y post-hoc solo si resulta significativo. En los "
-                 "tres casos, siempre con un tamaño de efecto.")
-
-    # ======================================================================================
-    # SECCIÓN 4 · RESULTADOS (todo el texto de esta sección sale de los CSV)
-    # ======================================================================================
-    # ==== 18. DIVISOR 04 (ex 13)
-    divisor(S(13), 4, "Resultados",
-            "Primero explorar; después, tres preguntas, cada una con su prueba, su tamaño de efecto y su corrección.",
-            ["Explorar: convergencia y distribución", "P1: en una instancia", "P2: en general", "P3: entre los siete",
-             "Lectura: uso del presupuesto"],
-            "[0:10] Con eso definido, los resultados.")
-
-    # ==== 19. EXPLORAR: CONVERGENCIA
+    # ==== 13. CONVERGENCIA
     s = s_conv
-    titulo(s, "RESULTADOS · EXPLORAR", titulo_convergencia(d), dos_lineas=True)
+    titulo(s, K4 + " · CONVERGENCIA", titulo_convergencia(d), dos_lineas=True)
     marca_provisional(s, d)
     add_fig(s, "pres_convergencia.png", 0.5, 1.08)
     conv = lectura_convergencia(d)
@@ -1662,67 +2012,47 @@ def main(argv=None) -> None:
                                        "ningún algoritmo se aparta más de un lugar de su puesto final."]],
         size=10, ajustar=True)
     g_h = brechas_medianas(d, H)
-    set_notes(s, "[1:20] Tercer paso del protocolo: explorar antes de contrastar. Cada panel es una instancia; el eje horizontal "
-                 "son las solicitudes acumuladas, de modo que en cada punto todos los algoritmos han gastado lo mismo; el "
-                 "vertical es la brecha respecto del óptimo exacto, que es la línea punteada en cero. Las curvas son la "
-                 f"mediana de {replicas} corridas y la banda, el rango intercuartil. PSO+GA va en marrón, sus padres PSO y GA en "
-                 f"naranja y verde, y RANDOM en gris. Al agotar las {solicitudes} solicitudes, la brecha mediana de PSO+GA "
-                 f"va de {rango(g_h)} por ciento según la instancia; la de PSO, de {rango(brechas_medianas(d, 'pso'))}; "
-                 f"la de GA, de {rango(brechas_medianas(d, 'ga'))}; y la de RANDOM, de {rango(brechas_medianas(d, 'random'))}. "
-                 "Pero las curvas también muestran cuándo se forma el orden. Si en cada punto ordeno a los siete por su brecha "
-                 f"mediana y promedio el puesto sobre las ocho instancias, PSO+GA es el primero entre {entero(conv['desde'])} y "
-                 f"{entero(conv['hasta'])} solicitudes: es el que converge más rápido. A mitad del presupuesto ya lidera "
-                 f"{lider_mitad} y el híbrido es {conv['puesto_h_mitad']}.º; en la segunda mitad su brecha mediana media baja "
-                 f"solo un {num(red[H], 0)} por ciento, mientras GWO, SHO y WOA la reducen un {num(red['gwo'], 0)}, un "
-                 f"{num(red['sho'], 0)} y un {num(red['woa'], 0)} por ciento. El orden final solo queda fijado desde "
-                 f"{entero(conv['estable'])} solicitudes. Todo esto es descriptivo: todavía no dice qué diferencias son reales. "
-                 "[Si preguntan si con menos presupuesto ganaría el híbrido:] No se puede concluir. GWO, WOA y SHO bajan su "
-                 "parámetro a o h según la fracción de iteraciones transcurridas, así que con menos presupuesto habrían pasado "
-                 f"antes a explotar. Lo que sí sostengo es que el orden es relativo a {solicitudes} solicitudes, y que la "
-                 "inyección genética se asocia con una convergencia más rápida al principio, sin contrastarla, pero no evita "
-                 "que el enjambre se estanque.")
+    set_notes(s, "[1:20] Primero, la convergencia. Cada panel es una instancia; el eje horizontal son las solicitudes "
+                 "acumuladas, así que en cada punto todos han gastado lo mismo; el vertical es la brecha al óptimo exacto, la "
+                 f"línea punteada en cero. Las curvas son la mediana de {replicas} corridas y la banda, el rango intercuartil. "
+                 "PSO+GA va en marrón, sus padres PSO y GA en naranja y verde, y RANDOM en gris. Lo que muestran: si en cada "
+                 "punto ordeno a los siete por su brecha mediana, PSO+GA es el primero entre "
+                 f"{entero(conv['desde'])} y {entero(conv['hasta'])} solicitudes. Es el que converge más rápido, que es lo que "
+                 f"buscaba la inyección. Pero después se estanca: a mitad del presupuesto ya lidera {lider_mitad}, y en la "
+                 f"segunda mitad la brecha del híbrido baja solo un {num(red[H], 0)} por ciento, mientras GWO, SHO y WOA la "
+                 f"reducen un {num(red['gwo'], 0)}, un {num(red['sho'], 0)} y un {num(red['woa'], 0)} por ciento. Al agotar las "
+                 f"{solicitudes} solicitudes, la brecha mediana de PSO+GA va de {rango(g_h)} por ciento según la instancia. Esto "
+                 "es descriptivo: las pruebas vienen después. [Si preguntan si con menos presupuesto ganaría el híbrido:] No se "
+                 "puede concluir: GWO, WOA y SHO ajustan su paso de exploración a explotación al número de iteraciones, así que "
+                 f"con menos presupuesto habrían explotado antes. El orden es relativo a {solicitudes} solicitudes.")
 
-    # ==== 20. EXPLORAR: DISTRIBUCIÓN DE LA BRECHA Y NORMALIDAD
+    # ==== 14. ESTABILIDAD: DISTRIBUCIÓN DE LA BRECHA DE LOS SIETE
     s = s_brecha
-    titulo(s, "RESULTADOS · EXPLORAR", titulo_normalidad(d), dos_lineas=True)
+    est = estabilidad(d)
+    m_est = est["m"]
+    titulo(s, K4 + " · ESTABILIDAD", titulo_estabilidad(d), dos_lineas=True)
     marca_provisional(s, d)
-    add_fig(s, "pres_brecha.png", 0.5, 1.12)
-    add_label(s, 0.5, 3.95, 9.0, 0.78, [
-        ["Distribución de la brecha final: ", frase_mejores_medianas(d, ("pso_ga", "pso", "ga", "random"))],
-        ["Shapiro–Wilk ", frase_normalidad(d)]], size=10, ajustar=True)
-    set_notes(s, f"[1:10] La distribución de la brecha final, una caja por algoritmo en cada instancia, con las {replicas} "
-                 "corridas dibujadas encima. Lo que importa no es el mejor valor aislado sino la distribución completa. "
-                 "Dentro de este grupo de cuatro, " + voz_mejores_medianas(d, ("pso_ga", "pso", "ga", "random")) + " "
-                 "Y esta exploración decide el tipo de prueba: las brechas están acotadas por abajo y son asimétricas. "
-                 "La prueba de Shapiro-Wilk " + frase_normalidad(d) + " Por eso todas las pruebas que siguen trabajan "
-                 "con rangos y ninguna supone normalidad.")
+    add_fig(s, "pres_brecha_siete.png", 0.5, 1.1)
+    add_label(s, 0.5, 3.93, 9.0, 0.8, [
+        ["Brecha mediana media: ", "; ".join("{} {} %".format(lab(a), num(m_est.loc[a, "median_gap_pct"], 2)) for a in est["o_med"]) + "."],
+        ["IQR medio [pp]: ", "; ".join("{} {}".format(lab(a), num(m_est.loc[a, "iqr_pct"], 2)) for a in est["o_iqr"]) + "."],
+        ["Cajas: ", f"{replicas} corridas por algoritmo e instancia, ordenadas por rango medio de Friedman (de mejor a peor)."]],
+        size=9.5, ajustar=True, minimo=8.5)
+    set_notes(s, f"[1:00] Como son algoritmos estocásticos, un resultado no basta: esta es la distribución de la brecha final "
+                 f"en las {replicas} corridas, una caja por algoritmo en cada instancia, ordenados de izquierda a derecha por "
+                 f"su rango medio. Las cajas más bajas son de {lab(est['o_med'][0])} y {lab(est['o_med'][1])}. Promediando sobre "
+                 f"las instancias, PSO+GA es {est['p_med']}.º de {len(est['o_med'])} en brecha mediana, con "
+                 f"{num(m_est.loc[H, 'median_gap_pct'], 2)} por ciento, y {est['p_iqr']}.º en dispersión, con un rango "
+                 f"intercuartil medio de {num(m_est.loc[H, 'iqr_pct'], 2)} puntos. Es menos disperso que "
+                 f"{enumerar([lab(a) for a in est['menos_que']])}, y más que {enumerar([lab(a) for a in est['mas_que']])}. "
+                 "Y las brechas están acotadas en cero y son asimétricas: por eso todas las pruebas que siguen usan rangos.")
 
-    # ==== 21. P1: Â12 POR INSTANCIA
-    s = s_a12
-    titulo(s, "RESULTADOS · P1 · EN UNA INSTANCIA", titulo_p1(d), dos_lineas=True)
-    marca_provisional(s, d)
-    add_fig(s, "pres_a12_foco.png", 0.5, 1.12)
-    ancho_panel = 9.0 * 0.94 / 3.14          # geometría de fig_a12 con tres paneles
-    for k, b in enumerate(CONFIRMATORIOS):
-        add_label(s, 0.5 + 9.0 * 0.05 + k * ancho_panel * 1.07, 3.76, ancho_panel, 0.26,
-                  [frase_p1(d, b, sujeto=False)], size=10.5, color=COLOR_ALG[b], align=PP_ALIGN.CENTER, ajustar=True)
-    n_p1 = max(conteo_p1(d, H, b)["n"] for b in CONFIRMATORIOS)
-    add_label(s, 0.5, 4.1, 9.0, 0.6, [
-        ["Cómo leerlo: ", f"Â12 > 0,5 significa que PSO+GA obtiene menor LCOE. Marcador lleno: significativo tras Holm sobre las {n_p1} instancias del par (+ o −); "
-                          "vacío: sin evidencia de diferencia (≈). Banda gris: efecto despreciable."],
-        ["Prueba: ", f"Mann–Whitney bilateral, α = {alfa}, {replicas} corridas por algoritmo; brechas ≤ {eps} cuentan como 0."]],
-        size=9.5, ajustar=True)
-    set_notes(s, "[1:10] Primera pregunta: en una instancia, ¿PSO+GA difiere del rival? Cada punto es el tamaño de efecto A12 "
-                 "de una instancia con su intervalo bootstrap al 95 por ciento: a la derecha de 0,5, PSO+GA obtiene menor "
-                 f"LCOE. El marcador lleno indica que la diferencia es significativa tras corregir con Holm sobre las {n_p1} "
-                 "instancias del par, y la banda gris es la zona de efecto despreciable. Son los tres contrastes "
-                 "confirmatorios: los dos padres y la línea base. " + voz_p1_grupo(d, ("random", "ga", "pso")))
-
-    # ==== 22. P1: TABLA +/≈/−
+    # ==== 15. P1: TABLA +/≈/−
     s = s_p1_tabla
+    n_p1 = max(conteo_p1(d, H, b)["n"] for b in CONFIRMATORIOS)
     rivales = list(CONFIRMATORIOS) + list(RESTO_CONTROL)
     tot = totales_p1(d, rivales)
-    titulo(s, "RESULTADOS · P1 · EN UNA INSTANCIA",
+    titulo(s, K4 + " · P1 · EN UNA INSTANCIA",
            "PSO+GA frente a sus seis rivales: {} +, {} ≈ y {} − en {} contrastes".format(tot["+"], tot["="], tot["-"], tot["n"]), dos_lineas=True)
     marca_provisional(s, d)
     papel = {"pso": "PSO (padre)", "ga": "GA (padre)", "random": "RANDOM (base)"}
@@ -1744,21 +2074,20 @@ def main(argv=None) -> None:
         pintar_celda(t.cell(i, len(codes) + 1), fill=GRIS_SUAVE, bold=True, align=PP_ALIGN.CENTER)
     caja = shape_by_name(s, "TextBox 6")
     caja.top = Inches(1.12 + 0.33 * len(filas) + 0.14)
-    set_paragraphs(caja, [f"Cada celda: símbolo y Â12. «+» PSO+GA significativamente mejor, «−» significativamente peor, «≈» sin evidencia de diferencia (Mann–Whitney, Holm sobre las {n_p1} instancias de cada par, α = {alfa}).",
+    set_paragraphs(caja, [f"Cada celda: símbolo y Â12 (> 0,5: PSO+GA obtiene menor LCOE). «+» PSO+GA significativamente mejor, «−» significativamente peor, «≈» sin evidencia de diferencia (Mann–Whitney, Holm sobre las {n_p1} instancias de cada par, α = {alfa}).",
                           "Significativo no es lo mismo que relevante: " + frase_magnitud(d, rivales),
                           "Las tres primeras filas son los contrastes confirmatorios; GWO, SHO y WOA completan la familia de control."])
     encoger(caja, 4.72 - (1.12 + 0.33 * len(filas) + 0.14), 9.0)
-    set_notes(s, "[1:10] La misma pregunta para los seis rivales, en una tabla. Un más significa que PSO+GA es "
-                 "significativamente mejor en esa instancia; un menos, significativamente peor; y el aproximado, que no hay "
-                 "evidencia de diferencia. En total, PSO+GA suma "
-                 f"{tot['+']} más, {tot['=']} aproximados y {tot['-']} menos en {tot['n']} contrastes. Las tres primeras "
-                 "filas son las de la lámina anterior. En las otras tres: " + voz_p1_grupo(d, RESTO_CONTROL)
-                 + " Y una precaución de lectura: significativo no es lo mismo que relevante; por eso cada resultado va con "
-                 "su tamaño de efecto. En unidades del problema, " + frase_magnitud(d, rivales))
+    set_notes(s, "[1:10] Ahora las pruebas. Primera pregunta: en una instancia, ¿PSO+GA difiere del rival? Cada celda es una "
+                 "instancia: un más significa que PSO+GA es significativamente mejor; un menos, significativamente peor; y el "
+                 "aproximado, que no hay evidencia de diferencia; el número es el tamaño de efecto A12. En total, PSO+GA suma "
+                 f"{tot['+']} más, {tot['=']} aproximados y {tot['-']} menos en {tot['n']} contrastes. Las tres primeras filas son "
+                 "las confirmatorias: " + voz_p1_grupo(d, CONFIRMATORIOS) + " Frente al resto: " + voz_p1_grupo(d, RESTO_CONTROL)
+                 + " Y una precaución: significativo no es lo mismo que relevante; en unidades del problema, " + frase_magnitud(d, rivales))
 
-    # ==== 23. P2: EN GENERAL
+    # ==== 16. P2: EN GENERAL
     s = s_p2
-    titulo(s, "RESULTADOS · P2 · EN GENERAL", titulo_p2(d), dos_lineas=True)
+    titulo(s, K4 + " · P2 · EN GENERAL", titulo_p2(d), dos_lineas=True)
     marca_provisional(s, d)
     filas = [["PSO+GA frente a", "Medianas: gana–empata–pierde", "Wilcoxon p", "p Holm", "p brecha relativa", "p signos", "HL pareado [pp]", "Lectura"]]
     veredictos = []
@@ -1786,16 +2115,16 @@ def main(argv=None) -> None:
                           "Robustez: " + frase_robustez(d),
                           "Potencia: " + frase_potencia(d) + " «Sin evidencia de diferencia» no significa «iguales»."])
     encoger(caja, 4.74 - y_pie, 8.5)
-    set_notes(s, "[1:10] Segunda pregunta: ¿y en general? Aquí la unidad de análisis ya no es la corrida sino la instancia: una "
-                 "mediana por algoritmo e instancia, comparadas de forma pareada con la prueba de Wilcoxon de rangos con signo "
-                 "y con Holm dentro de la familia. " + voz_p2_grupo(d, CONFIRMATORIOS) + " "
-                 + voz_robustez(d) + " Y hay que leer esto con la potencia a la vista: " + frase_potencia_breve(d)
-                 + " Por eso, donde no hay significancia, la lectura correcta es «sin evidencia de diferencia», no «son iguales».")
+    set_notes(s, "[1:00] Segunda pregunta: ¿y en general? La tabla pequeña de valores p. Aquí la unidad de análisis es la "
+                 "instancia: una mediana por algoritmo, comparadas de forma pareada con Wilcoxon y corregidas con Holm. "
+                 + voz_p2_grupo(d, CONFIRMATORIOS) + " " + voz_robustez(d) + " Y con la potencia a la vista: "
+                 + frase_potencia_breve(d) + " Por eso, donde no hay significancia, la lectura es «sin evidencia de "
+                 "diferencia», no «son iguales». Esta tabla es la que descarta que la diferencia con PSO sea suerte.")
 
-    # ==== 24. P3: FRIEDMAN Y DIFERENCIA CRÍTICA
+    # ==== 17. P3: FRIEDMAN Y DIFERENCIA CRÍTICA
     s = s_p3
     q3 = p3(d)
-    titulo(s, "RESULTADOS · P3 · ENTRE LOS SIETE", titulo_p3(d), dos_lineas=True)
+    titulo(s, K4 + " · P3 · ENTRE LOS SIETE", titulo_p3(d), dos_lineas=True)
     marca_provisional(s, d)
     add_fig(s, "pres_diferencia_critica.png", 0.5, 1.1)
     add_box(s, 0.5, 3.5, 4.4, 1.2, [], fill=LIGHT, name="P3 tarjeta contraste")
@@ -1807,22 +2136,22 @@ def main(argv=None) -> None:
     add_label(s, 5.25, 3.56, 4.1, 1.1, [
         ["PSO+GA: ", frase_puesto(d)],
         ["Post-hoc de Nemenyi: ", frase_posthoc(d)]], size=10, ajustar=True)
-    set_notes(s, f"[1:10] Tercera pregunta: ¿hay diferencias entre los {q3['k']} algoritmos? En cada instancia se ordenan los "
-                 f"{q3['k']} por su brecha mediana y se promedian esos rangos sobre las {q3['n']} instancias; el diagrama los "
-                 "muestra de mejor a peor. El contraste global de Friedman da " + frase_friedman(d).replace("χ²", "ji cuadrado")
-                 + "; con la corrección de Iman-Davenport, " + frase_iman(d) + ". Entonces, " + frase_decision_p3(d)
+    set_notes(s, f"[1:00] Tercera pregunta: ¿hay diferencias entre los {q3['k']}? En cada instancia se ordenan por su brecha "
+                 f"mediana y se promedian los rangos sobre las {q3['n']} instancias. Friedman da "
+                 + frase_friedman(d).replace("χ²", "ji cuadrado") + "; con la corrección de Iman-Davenport, " + frase_iman(d)
+                 + ". Entonces, " + frase_decision_p3(d)
                  + (" En el post-hoc de Nemenyi, " + frase_posthoc(d) if q3["procede"]
                     else " Por eso el diagrama queda como una descripción de los rangos medios, no como un contraste.")
-                 + " Las barras negras unen algoritmos cuyos rangos medios difieren menos que la diferencia crítica. "
-                 "En cuanto al híbrido: " + frase_puesto(d))
+                 + " Las barras negras unen algoritmos cuyos rangos difieren menos que la diferencia crítica. En cuanto al "
+                 "híbrido: " + frase_puesto(d))
 
-    # ==== 25. LECTURA: USO DEL PRESUPUESTO
+    # ==== 18. LECTURA: USO DEL PRESUPUESTO
     s = s_lectura
-    qd = lectura_duplicados(d)
-    titulo(s, "RESULTADOS · LECTURA", titulo_duplicados(d), dos_lineas=True)
+    qdup = lectura_duplicados(d)
+    titulo(s, K4 + " · USO DEL PRESUPUESTO", titulo_duplicados(d), dos_lineas=True)
     marca_provisional(s, d)
     add_fig(s, "pres_duplicados.png", 0.5, 1.15)
-    medias = qd["medias"]
+    medias = qdup["medias"]
     hijos_total = (ITER - 1) * HIJOS
     # Sensibilidad: el mismo protocolo cortando a todos en los diseños únicos del GA.
     fila_u = lambda df, a, b: df[(df["algoritmo_a"] == a) & (df["algoritmo_b"] == b)].iloc[0]
@@ -1833,108 +2162,272 @@ def main(argv=None) -> None:
     add_label(s, 6.05, 1.2, 3.45, 3.45, [
         ["Qué se mide: ", "solicitudes que repiten un diseño ya evaluado; cuentan contra el presupuesto y no aportan información."],
         ["Duplicados (media entre instancias): ", "; ".join("{} {} %".format(lab(a), num(medias[a], 1)) for a in ("pso_ga", "pso", "ga", "random") if a in medias.index) + "."],
-        ["PSO+GA frente a PSO: ", f"duplica más que su padre en {qd['h_mas_que_pso']} de {qd['n']} instancias."],
+        ["PSO+GA frente a PSO: ", f"duplica más que su padre en {qdup['h_mas_que_pso']} de {qdup['n']} instancias."],
         ["Por diseño: ", f"{hijos_total} de las {PRESUPUESTO} solicitudes de PSO+GA ({pct(hijos_total / PRESUPUESTO, 0)}) son hijos del GA."],
         ["A igual nº de diseños únicos: ", f"GA sigue {puesto_ga_u}.º de {n_alg_u}; supera a RANDOM en "
                                           f"{entero(ga_rnd_u['mejor_significativo'])} instancias en vez de {entero(ga_rnd['mejor_significativo'])}."]],
-              size=10, ajustar=True, minimo=9.0)
-    set_notes(s, "[1:00] Para interpretar lo anterior miré cómo gasta cada algoritmo su presupuesto. Una solicitud duplicada "
-                 "es un diseño que ya se había evaluado y se vuelve a pedir: cuenta contra el presupuesto y no aporta "
-                 "información nueva. Como la capacidad eólica es continua, un diseño solo se repite cuando un vector se copia: "
-                 "la élite del GA, que se vuelve a pedir en cada generación, o un hijo que reproduce a su padre. "
-                 f"El que más repite es {lab(qd['mas'])}, con {num(medias[qd['mas']], 1)} por ciento de sus solicitudes en "
-                 f"promedio; PSO+GA repite {num(medias.get(H, float('nan')), 1)} por ciento y PSO, {num(medias.get('pso', float('nan')), 1)}. "
-                 f"El híbrido duplica más que su padre PSO en {qd['h_mas_que_pso']} de {qd['n']} instancias. Hay que recordar que, "
-                 f"por diseño, solo {hijos_total} de sus {PRESUPUESTO} solicitudes son hijos del GA. ¿Cambian las conclusiones si "
-                 "solo cuento diseños distintos? Repetí todo el protocolo cortando a cada algoritmo en el número de diseños "
-                 f"únicos que alcanza el GA, lo que favorece al GA. El GA sigue {puesto_ga_u}.º de {n_alg_u}. Lo que cambia es su "
-                 f"comparación con RANDOM: la supera en {entero(ga_rnd_u['mejor_significativo'])} instancias en vez de "
-                 f"{entero(ga_rnd['mejor_significativo'])}, y en general pasa a ser significativa, con p ajustado "
-                 f"{num(ga_rnd_u['p_value_holm'], 3)}, aunque la prueba de signos no la respalda. Y la desventaja del híbrido "
-                 f"frente a PSO queda en p ajustado {num(pso_u['p_value_holm'], 3)}, por encima de alfa: otra señal de que no es robusta.")
+          size=10, ajustar=True, minimo=9.0)
+    set_notes(s, "[0:50] Para interpretar lo anterior miré cómo gasta cada algoritmo su presupuesto. Una solicitud duplicada "
+                 "es un diseño que ya se había evaluado: cuenta contra el presupuesto y no aporta información nueva. "
+                 f"El que más repite es {lab(qdup['mas'])}, con {num(medias[qdup['mas']], 1)} por ciento de sus solicitudes; "
+                 f"PSO+GA repite {num(medias.get(H, float('nan')), 1)} por ciento y PSO, {num(medias.get('pso', float('nan')), 1)}: "
+                 f"el híbrido duplica más que su padre en {qdup['h_mas_que_pso']} de {qdup['n']} instancias. Esa es parte del "
+                 "costo de la inyección: los hijos a veces repiten diseños del enjambre. ¿Cambian las conclusiones si solo "
+                 "cuento diseños distintos? Repetí el protocolo cortando a cada algoritmo en los diseños únicos del GA: el GA "
+                 f"sigue {puesto_ga_u}.º de {n_alg_u}, y la desventaja del híbrido frente a PSO queda en p ajustado "
+                 f"{num(pso_u['p_value_holm'], 3)}, por encima de alfa: no es una diferencia robusta.")
 
-    # ======================================================================================
-    # SECCIÓN 5 · CONCLUSIONES
-    # ======================================================================================
-    # ==== 26. DIVISOR 05 (ex 22)
-    divisor(S(22), 5, "Conclusiones",
-            "Qué afirmaciones quedan respaldadas por la evidencia, cuáles no, y qué deja el trabajo.",
-            ["Qué se puede afirmar y qué no", "Aporte y trabajo futuro"],
-            "[0:10] Cierro con las conclusiones.")
-
-    # ==== 27. QUÉ SE PUEDE AFIRMAR Y QUÉ NO (ex 23)
-    s = S(23)
-    titulo(s, "CONCLUSIONES", "Qué se puede afirmar y qué no")
+    # ==== 19. EL ÓPTIMO EN TÉRMINOS DE INGENIERÍA
+    s = s_ing
+    titulo(s, K4 + " · INGENIERÍA", f"Qué significa el óptimo de {c0} en términos de ingeniería")
     marca_provisional(s, d)
-    c1 = {b: conteo_p1(d, H, b) for b in CONFIRMATORIOS}
-    perdidas = sum(len(c1[b]["-"]) for b in CONFIRMATORIOS)
-    p1_resumen = "P1, por instancia (Holm): PSO+GA es mejor que RANDOM en {} de {}, que GA en {} y que PSO en {}".format(
-        len(c1["random"]["+"]), n_p1, len(c1["ga"]["+"]), len(c1["pso"]["+"]))
-    p1_resumen += f"; es peor en {perdidas} de esos contrastes" if perdidas else ""
-    if not perdidas and not any(c1[b]["+"] for b in CONFIRMATORIOS):
-        p1_resumen = f"P1, por instancia (Holm): sin evidencia de diferencia frente a RANDOM, GA ni PSO en ninguna de las {n_p1} instancias"
-    general = veredicto_general(d)
-    p2_resumen = "P2, en general: " + (general if general.startswith("sin") else "PSO+GA " + general)
-    p3_resumen = "P3, entre los {}: {} ({}); PSO+GA, puesto {} por rango medio".format(
-        q3["k"], "hay diferencias globales" if q3["procede"] else "sin evidencia de diferencias globales",
-        ptxt(d["fried"]["iman_davenport_p"]), q3["puesto"])
-    set_text(s, "TextBox 6", "Lo que respalda la evidencia")
-    set_text(s, "TextBox 7", [f"El problema queda formulado con {len(codes)} instancias y su óptimo exacto ({entero(bf_total)} diseños enumerados)",
-                              p1_resumen, p2_resumen, p3_resumen,
-                              respuesta_hibridacion(d)[0]])
-    encoger(shape_by_name(s, "TextBox 7"), 2.4, 9.0)
-    set_text(s, "TextBox 9", "Lo que no se puede afirmar")
-    set_text(s, "TextBox 10", ["Que «no significativo» sea «iguales»: " + (f"con {int(pi['n'])} instancias la potencia para un efecto mediano es {num(pi['potencia_dz_0.5'], 2)}" if pi is not None else "la potencia es limitada"),
-                               "Que significativo sea relevante: cada p va con su tamaño de efecto y su intervalo",
-                               "Generalidad: un sitio, un año meteorológico, instancias paramétricas, un solo presupuesto y LCOE como único objetivo",
-                               f"Que la configuración sea la mejor: hiperparámetros a priori y {HIJOS} hijos por iteración, sin ablación"])
-    encoger(shape_by_name(s, "TextBox 10"), 2.4, 9.0)
-    set_notes(s, "[1:20] ¿Qué queda respaldado? Primero, el problema está formulado y cada instancia tiene su óptimo exacto. "
-                 "Segundo, la respuesta a las tres preguntas. Por instancia: " + voz_p1_grupo(d, CONFIRMATORIOS)
-                 + " En general, " + ("no hay " + general[4:] if general.startswith("sin ") else "PSO+GA " + general)
-                 + ". Y entre los " + str(q3["k"]) + " algoritmos, "
-                 + frase_decision_p3(d) + " " + respuesta_hibridacion(d)[1] + " ¿Qué no se puede afirmar? Que no significativo sea lo mismo que iguales: "
-                 + frase_potencia_breve(d)
-                 + " Que significativo sea relevante: por eso cada valor p va con su tamaño de efecto. Tampoco hay generalidad "
-                 "más allá de este banco: un sitio, un año meteorológico, instancias paramétricas, un solo objetivo y un solo "
-                 f"presupuesto, con un orden que recién se fija desde {entero(lectura_convergencia(d)['estable'])} solicitudes. Y la "
-                 f"configuración del híbrido no se optimizó: {HIJOS} hijos por iteración, sin ablación.")
+    delete_shapes(s, ("TextBox 6",))
+    qi = dibujar_ingenieria(s, d)
+    oi, ren_i = qi["o"], qi["ren"]
+    set_notes(s, f"[1:10] Traduzco el óptimo a ingeniería, para la instancia de referencia. El diseño óptimo instala "
+                 f"{num(oi['wind_mw'], 1)} megavatios eólicos y {num(oi['pv_mw'], 1)} fotovoltaicos, un electrolizador de "
+                 f"{num(oi['electrolyzer_mw'], 0)} megavatios, {int(oi['n_electrolyzer_units'])} módulos, y una batería pequeña de "
+                 f"{num(oi['battery_mw'], 0)} megavatios por {num(oi['battery_duration_h'], 0)} hora. De los "
+                 f"{num(ren_i / 1000, 0)} gigavatios hora renovables del año, el {pct(qi['el'] / ren_i, 0).replace(' %', '')} por ciento "
+                 f"va a electrólisis y el {pct(qi['grid'] / ren_i, 0).replace(' %', '')} por ciento se vende a la red: justo el tope, "
+                 "porque esa restricción está activa. El electrolizador trabaja al "
+                 f"{pct(oi['electrolyzer_cf'], 0).replace(' %', '')} por ciento de su capacidad y produce unas "
+                 f"{entero(float(oi['total_h2_kg']) / 1000)} toneladas de hidrógeno al año. El LCOE es "
+                 f"{num(oi['lcoe_cny_per_kwh'], 3)} yuanes por kilovatio hora, y el kilo de hidrógeno cuesta "
+                 f"{num(oi['lcoh_cny_per_kg'], 1)} yuanes con un indicador definido en la tesis, porque el artículo informa "
+                 "valores inconsistentes. ¿Lo encuentran los algoritmos? La mejor de todas las corridas en "
+                 f"{c0} es de {lab(qi['mejor_alg'])} y empata con el óptimo; de hecho, PSO+GA firma la mejor corrida en "
+                 f"{qi['mejor_es_h']} de {d['n_inst']} instancias. Pero la mejor corrida no describe a un algoritmo: su corrida "
+                 f"mediana queda a {num(qi['gap_h'], 2)} por ciento y la de {lab(qi['lider'])}, a {num(qi['gap_lider'], 2)}.")
 
-    # ==== 28. APORTE Y TRABAJO FUTURO (molde 23)
-    s = s_futuro
-    titulo(s, "CONCLUSIONES", "Aporte y trabajo futuro")
-    set_text(s, "TextBox 6", "Aporte")
-    set_text(s, "TextBox 7", ["Un híbrido PSO+GA con padres intactos y un contrato de presupuesto que ningún algoritmo puede eludir",
-                              f"Óptimo exacto por enumeración vectorizada en {N_INST} instancias: la brecha se mide contra un valor conocido",
-                              "El protocolo estadístico de siete pasos implementado como módulo reutilizable: pruebas, tamaño de efecto y Holm",
-                              "Tablas, figuras y láminas generadas desde los CSV: cero transcripción manual"])
+    # ======================================================================================
+    # BLOQUE 5 · CONCLUSIONES
+    # ======================================================================================
+    # ==== 20. RESPUESTA A CADA OBJETIVO (molde 26)
+    s = s_objetivos
+    titulo(s, K5, "Respuesta a cada objetivo específico")
+    marca_provisional(s, d)
+    filas_o = filas_objetivos(d, bf_total)
+    filas = [["Objetivo", "Evidencia", "Estado"]] + [list(f) for f in filas_o]
+    t = fill_table(s, "Table 5", filas, [2.15, 5.35, 1.5], font_pt=9, row_height_in=0.42, top_in=1.05)
+    t.rows[0].height = Inches(0.28)
+    for i in range(1, len(filas)):
+        pintar_celda(t.cell(i, 0), bold=True)
+        pintar_celda(t.cell(i, 1), align=PP_ALIGN.LEFT)
+        estado = filas[i][2]
+        pintar_celda(t.cell(i, 2), fill=VERDE_SUAVE if estado == "Cumplido" else GRIS_SUAVE, align=PP_ALIGN.CENTER)
+    y_pie = 1.05 + 0.28 + 0.42 * (len(filas) - 1) + 0.06
+    caja = shape_by_name(s, "TextBox 6")
+    caja.top = Inches(y_pie)
+    set_paragraphs(caja, [[ "Objetivo general: el marco se valida por tres vías independientes: pruebas deterministas del simulador, "
+                            "reproducción parcial de un caso publicado y el óptimo exacto contra el que se mide cada corrida."]])
+    encoger(caja, 4.78 - y_pie, 8.5)
+    set_notes(s, "[1:20] Respondo cada objetivo. Uno: el modelo quedó analizado, con cuatro decisiones, el LCOE como objetivo "
+                 "y cinco restricciones. Dos: el simulador está verificado; reproduce de forma estrecha la mayoría de los "
+                 "indicadores publicados y de forma parcial el resto, así que hablo de una reproducción parcial y trazable. "
+                 "Tres: los supuestos se evaluaron, con un alcance acotado en la variabilidad del recurso. Cuatro: "
+                 f"{d['n_inst']} instancias con su óptimo exacto. Cinco: {d['n_alg']} algoritmos y {entero(d['corridas'])} corridas "
+                 "bajo un contrato de presupuesto; el orden que obtengo es relativo a ese presupuesto. Seis: el desempeño "
+                 "quedó caracterizado con el protocolo de siete pasos; con ocho instancias, en general solo se detectan efectos "
+                 "grandes. Y siete: la sensibilidad muestra que el límite de venta a la red es la restricción que más pesa. "
+                 "El objetivo general se cumple porque el marco se valida por tres vías independientes: las pruebas del "
+                 "simulador, la reproducción de un caso publicado y el óptimo exacto contra el que se mide cada corrida.")
+
+    # ==== 21. QUÉ APORTÓ LA HIBRIDACIÓN Y TRABAJO FUTURO (molde 23)
+    s = s_aporte
+    bh = balance_hibridacion(d)
+    titulo(s, K5, "Qué aportó la hibridación y qué queda por hacer")
+    for nombre in ("Rounded Rectangle 5", "Rounded Rectangle 8"):
+        shape_by_name(s, nombre).height = Inches(3.6)
+    set_text(s, "TextBox 6", "Qué ganó y qué no ganó PSO+GA")
+    set_text(s, "TextBox 7", ["✓ " + x for x in bh["gano"]] + ["✗ " + x for x in bh["no"]]
+             + ["→ La inyección no es gratuita: redistribuye un presupuesto fijo entre enjambre y recombinación"])
+    shape_by_name(s, "TextBox 7").height = Inches(3.0)
+    encoger(shape_by_name(s, "TextBox 7"), 3.0, 9.0)
     set_text(s, "TextBox 9", "Trabajo futuro")
-    set_text(s, "TextBox 10", ["Ablación del número de hijos por iteración y de la memoria de los hijos",
-                               "Más instancias, años y sitios, para ganar potencia, y varios presupuestos",
-                               "Ajuste de hiperparámetros con un presupuesto declarado e igual para todos",
-                               "Otros esquemas de hibridación sobre la misma infraestructura",
-                               "Capacidad renovable libre, demanda de hidrógeno y formulación multiobjetivo"])
-    set_notes(s, "[0:50] El aporte a la Ingeniería Informática tiene cuatro piezas. Un híbrido implementado sin tocar a sus "
-                 "padres y bajo un contrato de presupuesto que ningún algoritmo puede eludir. Un óptimo exacto por enumeración "
-                 f"vectorizada en {N_INST} instancias, que convierte la comparación en una medición contra un valor conocido. El "
-                 "protocolo estadístico implementado como un módulo reutilizable. Y un flujo en el que tablas, figuras y estas "
-                 "mismas láminas se generan desde los datos. Como trabajo futuro: una ablación del número de hijos; más "
-                 "instancias, años y sitios para ganar potencia, y varios presupuestos, porque el orden depende del que se fije; "
-                 "ajuste de hiperparámetros con presupuesto declarado; otros "
-                 "esquemas de hibridación; y la formulación multiobjetivo.")
+    set_text(s, "TextBox 10", ["Inyección adaptativa: activar el GA solo cuando el enjambre se estanca, con ablación del número de hijos y de su memoria",
+                               "Varios presupuestos y más instancias, años y sitios, para ganar potencia estadística",
+                               "Formulación multiobjetivo, con capacidad renovable libre y demanda de hidrógeno"])
+    encoger(shape_by_name(s, "TextBox 10"), 2.45, 9.0)
+    set_notes(s, "[1:00] ¿En qué ganó concretamente la hibridación? " + ". ".join(bh["gano"]) + ". ¿En qué no? "
+                 + ". ".join(bh["no"]) + ". La lectura es que la inyección genética hace lo que se esperaba al principio, "
+                 "acelerar, pero no corrige el estancamiento: con un presupuesto fijo, cada hijo del GA es una evaluación que el "
+                 "enjambre no usa para afinar. De ahí sale el trabajo futuro más directo: activar la inyección solo cuando el "
+                 "enjambre se estanca, y medir cuántos hijos convienen. Además, repetir el estudio con varios presupuestos y "
+                 "más instancias para ganar potencia, y llevar el problema a una formulación multiobjetivo.")
 
-    # ==== 29. CIERRE (ex 25)
+    # ==== 22. CIERRE (ex 25)
     s = S(25)
-    set_text(s, "TextBox 4", "Un híbrido medido contra un óptimo conocido, con el mismo presupuesto que sus padres y las preguntas fijadas antes de correr las instancias nuevas.")
+    sintesis = "Un híbrido medido contra un óptimo conocido, con el mismo presupuesto que sus padres y las pruebas fijadas a priori"
+    if bh["conv"]["desde"] is not None and bh["v_pso"] in ("peor", "sin"):
+        sintesis += ": la inyección genética acelera la convergencia, pero no supera a PSO al agotar el presupuesto."
+    else:
+        sintesis += "."
+    set_text(s, "TextBox 4", sintesis)
+    encoger(shape_by_name(s, "TextBox 4"), 1.3, 14)
     set_text(s, "TextBox 5", "Gracias. ¿Preguntas?")
-    set_notes(s, "[0:30] En síntesis: un híbrido medido contra un óptimo conocido, con el mismo presupuesto que sus padres y con "
-                 "las preguntas estadísticas fijadas antes de correr las instancias nuevas; y una respuesta que distingue lo que la "
-                 "evidencia respalda de lo que no. Muchas gracias; quedo atento a sus preguntas.")
+    set_notes(s, "[0:20] En síntesis: un híbrido medido contra un óptimo conocido, con el mismo presupuesto que sus padres y "
+                 "con las pruebas fijadas a priori; la inyección genética acelera la convergencia, pero no basta para superar "
+                 "a su padre al final, y el marco permite decirlo con evidencia. Muchas gracias; quedo atento a sus preguntas.")
 
     # ======================================================================================
     # RESPALDO
     # ======================================================================================
-    # ==== R1. VALIDACIÓN DEL MODELO CONTRA LI ET AL. (ex 11)
+    # ==== R1. ECUACIONES DEL MODELO
+    s = s_ecuaciones
+    titulo(s, "RESPALDO · MODELO", "Ecuaciones del modelo: costos, hidrógeno, batería y despacho")
+    add_fig(s, "pres_ecuaciones.png", 0.5, 1.05)
+    set_notes(s, "[RESPALDO] Usar si preguntan por el detalle del modelo: NPC con reemplazos y operación descontados, "
+                 "factor de recuperación de capital, LCOE como función objetivo, producción de hidrógeno y LCOH como indicador "
+                 "secundario, dinámica de la batería y despacho con prioridad fija, sin compras a la red.")
+
+    # ==== R2. HIPERPARÁMETROS DE LOS SIETE (ex 27)
+    s = S(27)
+    titulo(s, "RESPALDO · CONFIGURACIÓN", "Configuración de los siete algoritmos")
+    filas = [["Código", "Familia", "Configuración"]]
+    for _, r in d["hyper"].iterrows():
+        filas.append([lab(r["codigo"]), acentuar(r["familia"]), acentuar(r["hiperparametros"])])
+    fill_table(s, "Table 5", filas, [1.0, 1.9, 6.1], font_pt=9.5, row_height_in=0.3)
+    set_text(s, "TextBox 6", [f"Población {POB} × {ITER} iteraciones = {PRESUPUESTO} solicitudes por corrida · semillas de réplica {SEMILLAS} · flujo aleatorio propio por algoritmo y réplica · sin ajuste posterior.",
+                              f"PSO+GA: {HIJOS} hijos por iteración, sin memoria; PSO y operadores del GA con los mismos valores que sus versiones puras."])
+    set_notes(s, "[RESPALDO] Usar si preguntan por hiperparámetros. Valores canónicos de la literatura; nada se reajusta para el híbrido.")
+
+    # ==== R3–R4. SENSIBILIDAD Y SUPUESTOS (ex 29, 30: intactas)
+    for n in (29, 30):
+        s = S(n)
+        ajustar_titulo(s)
+        set_notes(s, s.notes_slide.notes_text_frame.text if s.has_notes_slide else "[RESPALDO]")
+
+    # ==== R5. UNA ITERACIÓN EN DETALLE
+    s = s_pipe_detalle
+    titulo(s, "RESPALDO · EL HÍBRIDO EN DETALLE", "Cuándo actúa PSO y cuándo actúa GA")
+    dibujar_detalle_psoga(s)
+    set_notes(s, "[RESPALDO] Usar si preguntan cuándo actúa cada uno. Dentro de una iteración, primero PSO: se evalúan las "
+                 f"{POB} partículas, se actualizan las memorias y las {POB} se mueven. Solo entonces actúa GA, sobre las {HIJOS} "
+                 "de peor mérito. Los hijos se evalúan en la iteración siguiente. En toda la corrida, de las "
+                 f"{PRESUPUESTO} solicitudes, {POB} son la población inicial, {(ITER - 1) * (POB - HIJOS)} son posiciones movidas "
+                 f"por el PSO y {(ITER - 1) * HIJOS} son hijos del GA.")
+
+    # ==== R6. OCHO INSTANCIAS Y ÓPTIMO EXACTO (molde 26)
+    s = s_instancias
+    titulo(s, "RESPALDO · INSTANCIAS", "Ocho instancias, cada una con su óptimo exacto")
+    que_cambia = {"I1": "referencia: 200 MW, AGSR ≤ 0,20", "I2": "límite de venta a red a la mitad",
+                  "I3": "catálogos más finos", "I4": "planta de 300 MW", "I5": "planta de 100 MW",
+                  "I6": "100 MW y límite a la mitad", "I7": "300 MW y límite a la mitad", "I8": "límite de venta a red relajado"}
+    filas = [["Inst.", "Qué cambia", "Ctot [MW]", "AGSRmáx", "Catálogos", "Diseños enumerados", "Factibles", "Óptimo [CNY/kWh]"]]
+    for c in codes:
+        filas.append([c, que_cambia.get(c, str(etiqueta[c])), num(inst.loc[c, "total_capacity_mw"], 0), num(inst.loc[c, "agsr_max"], 2),
+                      entero(bf.loc[c, "catalogs"]), entero(bf.loc[c, "evaluated"]), pct(bf.loc[c, "feasible_share"], 1),
+                      num(bf.loc[c, "optimum_lcoe_cny_per_kwh"], 5)])
+    fill_table(s, "Table 5", filas, [0.5, 2.55, 0.8, 1.0, 1.0, 1.3, 0.9, 0.95], font_pt=10, row_height_in=0.29, top_in=1.08)
+    caja = shape_by_name(s, "TextBox 6")
+    caja.top = Inches(1.08 + 0.29 * len(filas) + 0.2)
+    set_paragraphs(caja, [f"Óptimo exacto por fuerza bruta: todos los catálogos sobre W cada {paso_w} MW, {entero(bf_total)} diseños simulados en total. "
+                          "La brecha de cada corrida se mide contra un valor conocido, no contra el mejor resultado observado.",
+                          "Una variación por vez respecto de I1: límite de venta a red (I2, I8), finura de los catálogos (I3), escala (I4, I5) y sus combinaciones (I6, I7)."])
+    set_notes(s, "[RESPALDO] Usar si preguntan por las instancias o por la fuerza bruta. [Si preguntan para qué metaheurísticas "
+                 "si la fuerza bruta resuelve cada instancia] La enumeración es el instrumento de medida, no la alternativa: es "
+                 "posible aquí porque hay una sola variable continua y catálogos pequeños, y aun así toma entre "
+                 f"{bf_min_lo} y {bf_min_hi} minutos por instancia; con una segunda variable continua, solo {c0} tardaría unos "
+                 f"{dias_2d} días.")
+
+    # ==== R7. CONDICIONES JUSTAS (molde 5)
+    s = s_justas
+    titulo(s, "RESPALDO · CONDICIONES", "Mismo presupuesto y mismas reglas para todos")
+    set_text(s, "TextBox 6", str(PRESUPUESTO))
+    set_text(s, "TextBox 7", "solicitudes por corrida")
+    set_text(s, "TextBox 8", f"Las mismas para los {N_ALG}: {POB} individuos × {ITER} iteraciones. Los diseños duplicados también cuentan, y un contrato rechaza la solicitud {PRESUPUESTO + 1}.")
+    set_text(s, "TextBox 10", f"R = {R_DISENO}")
+    set_text(s, "TextBox 11", "réplicas por celda")
+    set_text(s, "TextBox 12", f"Semillas {SEMILLAS}. Cada algoritmo usa su propio flujo aleatorio: dentro de una instancia las muestras son independientes; entre instancias, pareadas.")
+    set_text(s, "TextBox 14", "A priori")
+    set_text(s, "TextBox 15", "parámetros y reglas")
+    set_text(s, "TextBox 16", "Hiperparámetros canónicos, sin reajuste para el híbrido. Factibilidad por reglas de Deb, igual para todos.")
+    total_corridas = N_ALG * N_INST * R_DISENO
+    set_text(s, "TextBox 17", [["En total: ", f"{N_ALG} algoritmos × {N_INST} instancias × {R_DISENO} réplicas = {entero(total_corridas)} corridas y {entero(total_corridas * PRESUPUESTO)} simulaciones anuales."]])
+    set_notes(s, "[RESPALDO] Usar si preguntan por la equidad de la comparación: mismo presupuesto contando duplicados, "
+                 "semillas fijas con flujo propio por algoritmo, parámetros y reglas fijados a priori.")
+
+    # ==== R8. HIPÓTESIS Y MAPA DE DECISIÓN
+    s = s_mapa
+    titulo(s, "RESPALDO · PRUEBAS", "Tres preguntas, tres pruebas: el mapa de decisión")
+    dibujar_mapa_decision(s, d)
+    set_notes(s, "[RESPALDO] Usar si preguntan por qué cada prueba. H0: misma distribución de brecha; H1: difieren, en "
+                 f"contraste bilateral con alfa {alfa}. P1: dos algoritmos, muestras independientes, Mann-Whitney. P2: dos "
+                 "algoritmos sobre las instancias, pareado, Wilcoxon. P3: tres o más algoritmos, Friedman con Iman-Davenport.")
+
+    # ==== R9. P1: Â12 DE LOS CONFIRMATORIOS
+    s = s_a12
+    titulo(s, "RESPALDO · P1 · TAMAÑO DE EFECTO", titulo_p1(d), dos_lineas=True)
+    marca_provisional(s, d)
+    add_fig(s, "pres_a12_foco.png", 0.5, 1.12)
+    ancho_panel = 9.0 * 0.94 / 3.14          # geometría de fig_a12 con tres paneles
+    for k, b in enumerate(CONFIRMATORIOS):
+        add_label(s, 0.5 + 9.0 * 0.05 + k * ancho_panel * 1.07, 3.76, ancho_panel, 0.26,
+                  [frase_p1(d, b, sujeto=False)], size=10.5, color=COLOR_ALG[b], align=PP_ALIGN.CENTER, ajustar=True)
+    add_label(s, 0.5, 4.1, 9.0, 0.6, [
+        ["Cómo leerlo: ", f"Â12 > 0,5 significa que PSO+GA obtiene menor LCOE. Marcador lleno: significativo tras Holm sobre las {n_p1} instancias del par (+ o −); "
+                          "vacío: sin evidencia de diferencia (≈). Banda gris: efecto despreciable."],
+        ["Prueba: ", f"Mann–Whitney bilateral, α = {alfa}, {replicas} corridas por algoritmo; brechas ≤ {eps} cuentan como 0."]],
+        size=9.5, ajustar=True)
+    set_notes(s, "[RESPALDO] Usar si preguntan por los intervalos del tamaño de efecto. " + voz_p1_grupo(d, ("random", "ga", "pso")))
+
+    # ==== R10. PSO+GA FRENTE A GWO, SHO Y WOA
+    s = s_resto
+    tot_r = totales_p1(d, RESTO_CONTROL)
+    titulo(s, "RESPALDO · P1 Y P2", "PSO+GA frente a GWO, SHO y WOA: {} +, {} ≈ y {} − por instancia".format(tot_r["+"], tot_r["="], tot_r["-"]), dos_lineas=True)
+    marca_provisional(s, d)
+    add_fig(s, "pres_a12_control_resto.png", 0.5, 1.12)
+    for k, b in enumerate(RESTO_CONTROL):
+        add_label(s, 0.5 + 9.0 * 0.05 + k * ancho_panel * 1.07, 3.76, ancho_panel, 0.26,
+                  [frase_p1(d, b, sujeto=False)], size=10.5, color=COLOR_ALG[b], align=PP_ALIGN.CENTER, ajustar=True)
+    add_label(s, 0.5, 4.1, 9.0, 0.62, [["En general (Wilcoxon, Holm): ", "; ".join(
+        "frente a {}, {} ({})".format(lab(b), LECTURA_P2[veredicto_p2(fila_p2(d, H, b))].format(a="PSO+GA"),
+                                      "p Holm = " + pvalor(fila_p2(d, H, b)["p_value_holm"]) if fila_p2(d, H, b) is not None else "sin datos")
+        for b in RESTO_CONTROL) + "."],
+        ["Lectura: ", "contrastes de la familia de control que no son confirmatorios; misma prueba y misma corrección que en el cuerpo."]],
+        size=9.5, ajustar=True)
+    set_notes(s, "[RESPALDO] Usar si preguntan por el híbrido frente a los otros clásicos. Por instancia: "
+                 + voz_p1_grupo(d, RESTO_CONTROL) + " En general: " + voz_p2_grupo(d, RESTO_CONTROL)
+                 + " " + respuesta_recorte(d))
+
+    # ==== R11. CADA CLÁSICA FRENTE A RANDOM
+    s = s_base
+    n_aprenden = [a for a in CLASICAS if veredicto_p2(fila_p2(d, a, "random")) == "mejor"]
+    titulo(s, "RESPALDO · LÍNEA BASE", "Frente a RANDOM, en general: {} de {} clásicas con ventaja significativa".format(len(n_aprenden), len(CLASICAS)), dos_lineas=True)
+    marca_provisional(s, d)
+    add_fig(s, "pres_a12_linea_base.png", 0.5, 1.12)
+    ancho5 = 9.0 * 0.94 / 5.28               # geometría de fig_a12 con cinco paneles
+    for k, a in enumerate(CLASICAS):
+        c = conteo_p1(d, a, "random")
+        add_label(s, 0.5 + 9.0 * 0.05 + k * ancho5 * 1.07, 3.76, ancho5, 0.26,
+                  ["+ {} · ≈ {} · − {}".format(len(c["+"]), len(c["="]), len(c["-"]))], size=10.5, color=COLOR_ALG[a], align=PP_ALIGN.CENTER)
+    add_label(s, 0.5, 4.1, 9.0, 0.62, [["En general (Wilcoxon, Holm en la familia «línea base»): ", "; ".join(
+        "{} {}".format(lab(a), "p = " + pvalor(fila_p2(d, a, "random")["p_value_holm"]) if fila_p2(d, a, "random") is not None else "sin datos")
+        for a in CLASICAS) + "."],
+        ["Lectura: ", "«+» la metaheurística es significativamente mejor que la búsqueda aleatoria en esa instancia; «≈» sin evidencia de diferencia."]],
+        size=9.5, ajustar=True)
+    set_notes(s, "[RESPALDO] Usar si preguntan si las clásicas aprenden. Familia «línea base»: cada clásica frente a RANDOM. "
+                 + voz_base_grupo(d))
+
+    # ==== R12. RANGOS POR INSTANCIA (molde 26)
+    s = s_rangos
+    titulo(s, "RESPALDO · P3", "Rangos por instancia del contraste de Friedman")
+    marca_provisional(s, d)
+    cols_rango = [c for c in codes if "rank_" + c in d["ranks"].columns]
+    filas = [["Algoritmo"] + cols_rango + ["Rango medio"]]
+    for _, r in d["ranks"].iterrows():
+        filas.append([lab(r["algorithm"])] + [num(r["rank_" + c], 1).replace(",0", "") for c in cols_rango] + [num(r["mean_rank"], 2)])
+    t = fill_table(s, "Table 5", filas, [1.5] + [6.2 / max(len(cols_rango), 1)] * len(cols_rango) + [1.3], font_pt=10.5, row_height_in=0.31)
+    for i, (_, r) in enumerate(d["ranks"].iterrows(), 1):
+        if r["algorithm"] == H:
+            for j in range(len(filas[0])):
+                pintar_celda(t.cell(i, j), fill=GRIS_SUAVE, bold=True)
+    set_text(s, "TextBox 6", f"Rango de cada algoritmo por brecha mediana (con tolerancia ε = {eps}) en cada instancia; 1 = mejor, los empates comparten rango. "
+                             f"Friedman: {frase_friedman(d)}. Iman–Davenport: {frase_iman(d)}. Diferencia crítica de Nemenyi: {num(q3['cd'], 2)}.")
+    set_notes(s, "[RESPALDO] Usar si preguntan de dónde sale el diagrama de diferencia crítica: son los rangos por instancia sobre la brecha mediana.")
+
+    # ==== R13. VALIDACIÓN DEL MODELO CONTRA LI ET AL. (ex 11)
     s = S(11)
     set_text(s, "TextBox 3", "RESPALDO · VALIDACIÓN DEL MODELO")
     ajustar_titulo(s)
@@ -1942,7 +2435,18 @@ def main(argv=None) -> None:
                  "sus indicadores publicados; es una reproducción parcial, no una equivalencia, y es el mismo simulador para "
                  "los siete algoritmos, las ocho instancias y la fuerza bruta.")
 
-    # ==== R2–R9. CALIDAD FINAL POR INSTANCIA (molde 26)
+    # ==== R14. OPERACIÓN DE TRES DÍAS (ex 10)
+    s = S(10)
+    set_text(s, "TextBox 3", "RESPALDO · OPERACIÓN")
+    ajustar_titulo(s)
+    set_notes(s, "[RESPALDO] Usar si preguntan cómo opera un diseño: tres días de mayo de un diseño de la instancia de referencia, del estudio de avance.")
+
+    # ==== R15. PARÁMETROS DEL ESCENARIO (ex 31: intacta)
+    s = S(31)
+    ajustar_titulo(s)
+    set_notes(s, s.notes_slide.notes_text_frame.text if s.has_notes_slide else "[RESPALDO]")
+
+    # ==== R16–R23. CALIDAD FINAL POR INSTANCIA (molde 26)
     for c in codes:
         s = s_calidad[c]
         titulo(s, "RESPALDO · CALIDAD FINAL", f"Calidad final en {c} ({etiqueta[c]})")
@@ -1962,95 +2466,18 @@ def main(argv=None) -> None:
         set_notes(s, f"[RESPALDO] Usar si preguntan por valores exactos en {c}. Mediana, IQR, mejor, peor, brecha mediana al "
                      f"óptimo exacto y tasas de éxito de los {len(rk)} algoritmos, ordenados por mediana.")
 
-    # ==== R10. HIPERPARÁMETROS DE LOS SIETE (ex 27)
-    s = S(27)
-    titulo(s, "RESPALDO · CONFIGURACIÓN", "Configuración de los siete algoritmos")
-    filas = [["Código", "Familia", "Configuración"]]
-    for _, r in d["hyper"].iterrows():
-        filas.append([lab(r["codigo"]), acentuar(r["familia"]), acentuar(r["hiperparametros"])])
-    fill_table(s, "Table 5", filas, [1.0, 1.9, 6.1], font_pt=9.5, row_height_in=0.3)
-    set_text(s, "TextBox 6", [f"Población {POB} × {ITER} iteraciones = {PRESUPUESTO} solicitudes por corrida · semillas de réplica {SEMILLAS} · flujo aleatorio propio por algoritmo y réplica · sin ajuste posterior.",
-                              f"PSO+GA: {HIJOS} hijos por iteración, sin memoria; PSO y operadores del GA con los mismos valores que sus versiones puras."])
-    set_notes(s, "[RESPALDO] Usar si preguntan por hiperparámetros. Valores canónicos de la literatura; nada se reajusta para el híbrido.")
-
-    # ==== R11. PSO+GA FRENTE A GWO, SHO Y WOA
-    s = s_resto
-    tot_r = totales_p1(d, RESTO_CONTROL)
-    titulo(s, "RESPALDO · P1 Y P2", "PSO+GA frente a GWO, SHO y WOA: {} +, {} ≈ y {} − por instancia".format(tot_r["+"], tot_r["="], tot_r["-"]), dos_lineas=True)
-    marca_provisional(s, d)
-    add_fig(s, "pres_a12_control_resto.png", 0.5, 1.12)
-    for k, b in enumerate(RESTO_CONTROL):
-        add_label(s, 0.5 + 9.0 * 0.05 + k * ancho_panel * 1.07, 3.76, ancho_panel, 0.26,
-                  [frase_p1(d, b, sujeto=False)], size=10.5, color=COLOR_ALG[b], align=PP_ALIGN.CENTER, ajustar=True)
-    add_label(s, 0.5, 4.1, 9.0, 0.62, [["En general (Wilcoxon, Holm): ", "; ".join(
-        "frente a {}, {} ({})".format(lab(b), LECTURA_P2[veredicto_p2(fila_p2(d, H, b))].format(a="PSO+GA"),
-                                      "p Holm = " + pvalor(fila_p2(d, H, b)["p_value_holm"]) if fila_p2(d, H, b) is not None else "sin datos")
-        for b in RESTO_CONTROL) + "."],
-        ["Lectura: ", "contrastes de la familia de control que no son confirmatorios; misma prueba y misma corrección que en el cuerpo."]],
-        size=9.5, ajustar=True)
-    set_notes(s, "[RESPALDO] Usar si preguntan por el híbrido frente a los otros clásicos. Por instancia: "
-                 + voz_p1_grupo(d, RESTO_CONTROL) + " En general: " + voz_p2_grupo(d, RESTO_CONTROL)
-                 + " " + respuesta_recorte(d))
-
-    # ==== R12. CADA CLÁSICA FRENTE A RANDOM
-    s = s_base
-    n_aprenden = [a for a in CLASICAS if veredicto_p2(fila_p2(d, a, "random")) == "mejor"]
-    titulo(s, "RESPALDO · LÍNEA BASE", "Frente a RANDOM, en general: {} de {} clásicas con ventaja significativa".format(len(n_aprenden), len(CLASICAS)), dos_lineas=True)
-    marca_provisional(s, d)
-    add_fig(s, "pres_a12_linea_base.png", 0.5, 1.12)
-    ancho5 = 9.0 * 0.94 / 5.28               # geometría de fig_a12 con cinco paneles
-    for k, a in enumerate(CLASICAS):
-        c = conteo_p1(d, a, "random")
-        add_label(s, 0.5 + 9.0 * 0.05 + k * ancho5 * 1.07, 3.76, ancho5, 0.26,
-                  ["+ {} · ≈ {} · − {}".format(len(c["+"]), len(c["="]), len(c["-"]))], size=10.5, color=COLOR_ALG[a], align=PP_ALIGN.CENTER)
-    add_label(s, 0.5, 4.1, 9.0, 0.62, [["En general (Wilcoxon, Holm en la familia «línea base»): ", "; ".join(
-        "{} {}".format(lab(a), "p = " + pvalor(fila_p2(d, a, "random")["p_value_holm"]) if fila_p2(d, a, "random") is not None else "sin datos")
-        for a in CLASICAS) + "."],
-        ["Lectura: ", "«+» la metaheurística es significativamente mejor que la búsqueda aleatoria en esa instancia; «≈» sin evidencia de diferencia."]],
-        size=9.5, ajustar=True)
-    set_notes(s, "[RESPALDO] Usar si preguntan si las clásicas aprenden. Familia «línea base»: cada clásica frente a RANDOM. "
-                 + voz_base_grupo(d))
-
-    # ==== R13. RANGOS POR INSTANCIA (molde 26)
-    s = s_rangos
-    titulo(s, "RESPALDO · P3", "Rangos por instancia del contraste de Friedman")
-    marca_provisional(s, d)
-    cols_rango = [c for c in codes if "rank_" + c in d["ranks"].columns]
-    filas = [["Algoritmo"] + cols_rango + ["Rango medio"]]
-    for _, r in d["ranks"].iterrows():
-        filas.append([lab(r["algorithm"])] + [num(r["rank_" + c], 1).replace(",0", "") for c in cols_rango] + [num(r["mean_rank"], 2)])
-    t = fill_table(s, "Table 5", filas, [1.5] + [6.2 / max(len(cols_rango), 1)] * len(cols_rango) + [1.3], font_pt=10.5, row_height_in=0.31)
-    for i, (_, r) in enumerate(d["ranks"].iterrows(), 1):
-        if r["algorithm"] == H:
-            for j in range(len(filas[0])):
-                pintar_celda(t.cell(i, j), fill=GRIS_SUAVE, bold=True)
-    set_text(s, "TextBox 6", f"Rango de cada algoritmo por brecha mediana (con tolerancia ε = {eps}) en cada instancia; 1 = mejor, los empates comparten rango. "
-                             f"Friedman: {frase_friedman(d)}. Iman–Davenport: {frase_iman(d)}. Diferencia crítica de Nemenyi: {num(q3['cd'], 2)}.")
-    set_notes(s, "[RESPALDO] Usar si preguntan de dónde sale el diagrama de diferencia crítica: son los rangos por instancia sobre la brecha mediana.")
-
-    # ==== R14. OPERACIÓN DE TRES DÍAS (ex 10)
-    s = S(10)
-    set_text(s, "TextBox 3", "RESPALDO · OPERACIÓN")
-    ajustar_titulo(s)
-    set_notes(s, "[RESPALDO] Usar si preguntan cómo opera un diseño: tres días de mayo de un diseño de la instancia de referencia, del estudio de avance.")
-
-    # ==== R15–R17. SENSIBILIDAD, SUPUESTOS Y PARÁMETROS (ex 29, 30, 31: intactas)
-    for n in (29, 30, 31):
-        s = S(n)
-        ajustar_titulo(s)                  # el texto no cambia; solo el cuerpo de letra si no cabe en una línea
-        set_notes(s, s.notes_slide.notes_text_frame.text if s.has_notes_slide else "[RESPALDO]")
-
     # ======================================================================================
     # ORDEN FINAL
     # ======================================================================================
     cuerpo = [S(1), S(2),
-              S(3), S(4), S(9), S(5), S(7),
-              S(6), s_padres, s_pipe_alg, s_pipe_detalle, S(12),
-              S(8), s_protocolo, s_instancias, s_justas, s_mapa,
-              S(13), s_conv, s_brecha, s_a12, s_p1_tabla, s_p2, s_p3, s_lectura,
-              S(22), S(23), s_futuro, S(25)]
-    respaldo = ([S(11)] + [s_calidad[c] for c in codes]
-                + [S(27), s_resto, s_base, s_rangos, S(10), S(29), S(30), S(31)])
+              S(4), S(7),
+              S(9), s_modelo, s_dif, S(5),
+              S(12), s_hibrido, s_pipe_alg,
+              s_protocolo, s_banco, s_conv, s_brecha, s_p1_tabla, s_p2, s_p3, s_lectura, s_ing,
+              s_objetivos, s_aporte, S(25)]
+    respaldo = ([s_ecuaciones, S(27), S(29), S(30), s_pipe_detalle,
+                 s_instancias, s_justas, s_mapa, s_a12, s_resto, s_base, s_rangos,
+                 S(11), S(10), S(31)] + [s_calidad[c] for c in codes])
     reorder_and_prune(prs, cuerpo + respaldo)
 
     args.salida.parent.mkdir(parents=True, exist_ok=True)
