@@ -2,7 +2,13 @@
 
 Conserva la plantilla (paleta, logo, banda inferior, tipografía) del deck
 ``presentacion/Presentacion_avance_tesis_LOliva.pptx`` y reescribe el guion en cinco
-bloques (v4, 20–25 min, 23 láminas de cuerpo), sin láminas divisoras: el antetítulo de
+bloques (v5 = v4 con revisión estética: curvas finas, letra mínima de 10 pt en el cuerpo y
+colores de algoritmo en las tarjetas; v6 = v5 con el objetivo general «Evaluar…» y las variables
+de decisión en rojo; v7 = v6 con el número de lámina arriba a la derecha, la desviación estándar
+como dato de referencia en la estabilidad y el mejor de cada columna marcado en las tablas de
+calidad final; v8 = v7 con la P2 del cuerpo en cinco columnas, las tres pruebas en un respaldo
+nuevo y cinco láminas finales con el cálculo paso a paso de P1, P2 y P3, comprobado contra los CSV;
+20–25 min, 23 láminas de cuerpo), sin láminas divisoras: el antetítulo de
 cada lámina indica el bloque. El híbrido se plantea como hipótesis (qué debilidad de PSO
 pretende corregir) y los resultados dicen con cifras qué ganó y qué no.
 
@@ -14,7 +20,8 @@ pretende corregir) y los resultados dicen con cifras qué ganó y qué no.
                                   uso del presupuesto · el óptimo en términos de ingeniería
     5. Conclusiones               respuesta a cada objetivo · qué aportó la hibridación y trabajo futuro · cierre
     Respaldo                      ecuaciones · hiperparámetros · sensibilidad y supuestos · una iteración en
-                                  detalle · instancias, condiciones y mapa de decisión · Â12 · rangos · anexos
+                                  detalle · instancias, condiciones y mapa de decisión · Â12 · rangos · anexos ·
+                                  cálculo paso a paso de P1, P2 y P3
 
 Regla del guion: ningún resultado va escrito a mano. Las constantes del diseño (siete
 algoritmos, ocho instancias, R = 30, 600 solicitudes, hiperparámetros) son texto fijo;
@@ -47,13 +54,13 @@ from pptx.enum.text import MSO_ANCHOR, PP_ALIGN
 from pptx.oxml.ns import qn
 from pptx.util import Emu, Inches, Pt
 
-from figuras_presentacion import TAMANOS
+from figuras_presentacion import TAMANOS, calculos_respaldo
 
 ROOT = Path(__file__).resolve().parents[1]
 RESULTS = ROOT / "notebooks" / "results"
 FIGS_PRES = ROOT / "presentacion" / "figuras"
 ORIGEN = ROOT / "presentacion" / "Presentacion_avance_tesis_LOliva.pptx"
-DESTINO = ROOT / "presentacion" / "Presentacion_defensa_tesis_LOliva_v4.pptx"
+DESTINO = ROOT / "presentacion" / "Presentacion_defensa_tesis_LOliva_v8.pptx"
 
 # ---- Constantes del diseño experimental (fijas; no dependen de la corrida) ----------
 N_ALG, N_INST = 7, 8
@@ -69,12 +76,17 @@ LABELS = {"gwo": "GWO", "pso": "PSO", "ga": "GA", "sho": "SHO", "woa": "WOA",
 COLOR_ALG = {"gwo": "2A78D6", "pso": "EB6834", "ga": "1BAF7A", "sho": "EDA100", "woa": "E87BA4",
              "pso_ga": "A8431A", "random": "898781"}
 SIMB = {"+": "+", "=": "≈", "-": "−"}
+# Tablas de calidad final: (columna de algorithm_summary, escala y decimales con que se muestra, qué es mejor)
+CRITERIOS_CALIDAD = [("median", 1, 6, min), ("iqr", 1, 6, min), ("best", 1, 6, min), ("worst", 1, 6, min),
+                     ("median_gap_pct", 1, 3, min), ("success_0.1pct", 100, 0, max), ("success_0.5pct", 100, 0, max),
+                     ("success_1.0pct", 100, 0, max)]
 NBSP = chr(0x00A0)                         # espacio de no separación
 
 # Paleta de la plantilla
 NAVY, BLUE, LIGHT, TEXT = "3C4975", "497DB5", "F1F4F9", "33333D"
 RED, GREEN, BROWN = "E53A34", "1BAF7A", "A8431A"
 VERDE_SUAVE, ROJO_SUAVE, GRIS_SUAVE = "D5EFE3", "F9D9D7", "F1F4F9"
+AMARILLO_SUAVE = "FCE9B6"   # resalte que no es veredicto: el máximo de Holm o un par sobre la CD
 
 
 # --------------------------------------------------------------------------- formato
@@ -398,6 +410,27 @@ def pintar_celda(cell, fill: str | None = None, bold: bool | None = None, color:
                 r.font.color.rgb = RGBColor.from_string(color)
 
 
+def colorear(shape, color: str) -> None:
+    """Color de letra de todos los runs de una caja de la plantilla."""
+    for p in shape.text_frame.paragraphs:
+        for r in p.runs:
+            r.font.color.rgb = RGBColor.from_string(color)
+
+
+def rellenar(shape, fill: str) -> None:
+    shape.fill.solid()
+    shape.fill.fore_color.rgb = RGBColor.from_string(fill)
+
+
+def igualar_letra(cajas, alto_max_in: float, minimo_pt: float) -> None:
+    """Achica cada caja hasta que quepa y deja a todas con el menor tamaño resultante."""
+    for caja in cajas:
+        encoger(caja, alto_max_in, minimo_pt)
+    pt = min(r.font.size.pt for caja in cajas for p in caja.text_frame.paragraphs for r in p.runs if r.font.size)
+    for caja in cajas:
+        set_size(caja, pt)
+
+
 NOTAS_MODELO = None   # notes slide de una diapositiva original, para clonar su marcador de cuerpo
 
 
@@ -554,9 +587,35 @@ def add_fig(slide, nombre: str, x: float, y: float, ancho: float | None = None):
 
 def marca_provisional(slide, d) -> None:
     """Etiqueta roja en las láminas con resultados mientras los CSV no sean los de la corrida completa."""
-    if d["provisional"]:
-        add_box(slide, 5.9, 0.2, 3.6, 0.27, [d["aviso"]], fill="FDECEA", color=RED, size=8, first_size=8,
+    if d["provisional"]:   # termina en x = 8,9 para no tapar el número de lámina
+        add_box(slide, 5.3, 0.2, 3.6, 0.27, [d["aviso"]], fill="FDECEA", color=RED, size=8, first_size=8,
                 name="Marca provisional")
+
+
+def numerar(slide, n: int, modelo) -> None:
+    """Número de lámina arriba a la derecha, en la línea y con la letra del antetítulo ``modelo``.
+
+    Es un campo de PowerPoint (``slidenum``): si se reordenan las láminas a mano, se renumera solo.
+    """
+    ancho = Inches(0.6)
+    caja = slide.shapes.add_textbox(modelo.left + modelo.width - ancho, modelo.top, ancho, modelo.height)
+    caja.name = "Número de lámina"
+    cuerpo = caja.text_frame._txBody
+    cuerpo.replace(cuerpo.bodyPr, copy.deepcopy(modelo.text_frame._txBody.bodyPr))
+    p = caja.text_frame.paragraphs[0]
+    p.alignment = PP_ALIGN.RIGHT
+    campo = p._p.makeelement(qn("a:fld"), {"id": "{B6F15A1E-6D2C-4C1B-9E3A-%012X}" % n, "type": "slidenum"})
+    rpr = modelo.text_frame.paragraphs[0].runs[0]._r.find(qn("a:rPr"))
+    if rpr is not None:
+        campo.append(copy.deepcopy(rpr))
+    t = campo.makeelement(qn("a:t"), {})
+    t.text = str(n)
+    campo.append(t)
+    fin = p._p.find(qn("a:endParaRPr"))
+    if fin is not None:
+        fin.addprevious(campo)
+    else:
+        p._p.append(campo)
 
 
 def dibujar_pipeline_psoga(slide):
@@ -1050,11 +1109,23 @@ def titulo_p2(d) -> str:
     return "En general, " + (v if v.startswith("sin") else "PSO+GA " + v)
 
 
+PRUEBAS_ROBUSTEZ = (("p_value_relativa", "Wilcoxon sobre la brecha relativa"), ("p_value_signos", "la prueba de signos"))
+
+
+def discrepancias_p2(f, alfa: float) -> list[tuple[str, float]]:
+    """Pruebas de robustez que, con α sin corregir, no deciden lo mismo que Wilcoxon sobre el LCOE: (nombre, p)."""
+    base = float(f["p_value"]) < alfa
+    return [(nombre, float(f[col])) for col, nombre in PRUEBAS_ROBUSTEZ if (float(f[col]) < alfa) != base]
+
+
+def coincide_p2(f, alfa: float) -> bool:
+    return not discrepancias_p2(f, alfa)
+
+
 def frase_robustez(d, family="control") -> str:
     t = d["p2"][d["p2"]["family"] == family]
     alfa = float(d["design"]["alpha"])
-    decide = lambda col: (t[col].astype(float) < alfa)
-    iguales = int(((decide("p_value") == decide("p_value_relativa")) & (decide("p_value") == decide("p_value_signos"))).sum())
+    iguales = sum(coincide_p2(f, alfa) for _, f in t.iterrows())
     return "Wilcoxon sobre el LCOE, sobre la brecha relativa y la prueba de signos toman la misma decisión (α = {} sin corregir) en {} de {} contrastes.".format(
         d["alfa"], iguales, len(t))
 
@@ -1062,8 +1133,7 @@ def frase_robustez(d, family="control") -> str:
 def voz_robustez(d, family="control") -> str:
     t = d["p2"][d["p2"]["family"] == family]
     alfa = float(d["design"]["alpha"])
-    decide = lambda col: (t[col].astype(float) < alfa)
-    coincide = (decide("p_value") == decide("p_value_relativa")) & (decide("p_value") == decide("p_value_signos"))
+    coincide = pd.Series([coincide_p2(f, alfa) for _, f in t.iterrows()], index=t.index)
     iguales = int(coincide.sum())
     texto = ("Como control de robustez, el mismo contraste sobre la brecha relativa y la prueba de signos llevan a la misma "
              "decisión que Wilcoxon en {} de {} contrastes.").format(iguales, len(t))
@@ -1303,10 +1373,16 @@ def frase_dimensionar_mal(d) -> str:
 
 
 def estabilidad(d) -> dict:
-    """Brecha mediana e IQR (en puntos de brecha) promediados sobre las instancias, por algoritmo."""
+    """Brecha mediana, IQR y desviación estándar (en puntos de brecha) promediados sobre las instancias.
+
+    El orden de dispersión se toma del IQR. La desviación estándar va solo como dato: con brechas
+    acotadas en cero, asimétricas y con atípicos, unas pocas corridas extremas la inflan.
+    """
     s = d["sum"].copy()
-    s["iqr_pct"] = 100 * s["iqr"] / s["instance"].map(d["bf"]["optimum_lcoe_cny_per_kwh"])
-    m = s.groupby("algorithm")[["iqr_pct", "median_gap_pct"]].mean()
+    optimo = s["instance"].map(d["bf"]["optimum_lcoe_cny_per_kwh"])
+    s["iqr_pct"] = 100 * s["iqr"] / optimo
+    s["std_pct"] = 100 * s["std"] / optimo
+    m = s.groupby("algorithm")[["iqr_pct", "median_gap_pct", "std_pct"]].mean()
     o_iqr = list(m["iqr_pct"].sort_values().index)
     o_med = list(m["median_gap_pct"].sort_values().index)
     return {"m": m, "o_iqr": o_iqr, "o_med": o_med, "p_iqr": o_iqr.index(H) + 1, "p_med": o_med.index(H) + 1,
@@ -1362,6 +1438,25 @@ def balance_hibridacion(d) -> dict:
     no.append("Queda {}.º de {} por rango medio; frente a GWO, SHO y WOA: {} victorias y {} derrotas por instancia".format(
         q3["puesto"], q3["k"], resto["+"], resto["-"]))
     return {"gano": gano, "no": no, "v_pso": v_pso, "conv": conv, "q3": q3}
+
+
+def respuesta_objetivo_general(d) -> tuple[str, str]:
+    """Respuesta al objetivo general (pie, frase hablada), con el orden de P3 y el tramo en que lidera el híbrido."""
+    q3, conv = p3(d), lectura_convergencia(d)
+    rangos = q3["rangos"]
+    orden = sorted(rangos, key=rangos.get)
+    padres = sorted(rangos[a] for a in ("pso", "ga"))
+    lugar = ("entre sus padres" if padres[0] < q3["rh"] < padres[1]
+             else "detrás de sus padres" if q3["rh"] > padres[1] else "delante de sus padres")
+    lidera = (", y solo lidera hasta las {} solicitudes".format(entero(conv["hasta"]))
+              if conv["hasta"] is not None else "")
+    resultado = "{} y {} encabezan el orden; PSO+GA queda {}.º de {}, {}{}".format(
+        lab(orden[0]), lab(orden[1]), q3["puesto"], q3["k"], lugar, lidera)
+    pie = "Objetivo general: " + resultado + ". Cada brecha se mide contra el óptimo exacto."
+    nota = ("El objetivo general se cumple: la evaluación muestra que " + resultado + ". Y es una evaluación válida "
+            "porque se apoya en tres vías independientes: las pruebas del simulador, la reproducción de un caso "
+            "publicado y el óptimo exacto contra el que se mide cada corrida.")
+    return pie, nota
 
 
 def filas_objetivos(d, bf_total) -> list:
@@ -1680,10 +1775,12 @@ def main(argv=None) -> None:
     s_instancias, s_ing, s_objetivos = tabla(), tabla(), tabla()
     s_justas = duplicate_slide(prs, S(5))
     s_conv, s_brecha, s_a12, s_p3, s_lectura = blanca(), blanca(), blanca(), blanca(), blanca()
-    s_p1_tabla, s_p2 = tabla(), tabla()
+    s_p1_tabla, s_p2, s_p2_rob = tabla(), tabla(), tabla()
     s_calidad = {c: tabla() for c in codes}
     s_resto, s_base = blanca(), blanca()
     s_rangos = tabla()
+    # Respaldo de cálculo de P1, P2 y P3 (al final del respaldo, en el orden del cuerpo).
+    s_calc_p1, s_calc_p1t, s_calc_p2, s_calc_p2t, s_calc_p3 = tabla(), tabla(), tabla(), tabla(), tabla()
 
     # ======================================================================================
     # PORTADA E ÍNDICE
@@ -1723,8 +1820,7 @@ def main(argv=None) -> None:
     set_text(s, "TextBox 10", frase_dimensionar_mal(d))
     set_text(s, "TextBox 12", "El desafío es de búsqueda")
     set_text(s, "TextBox 13", "Cada diseño se evalúa simulando un año hora a hora: sin fórmula ni gradiente, es terreno de metaheurísticas.")
-    for caja in ("TextBox 7", "TextBox 10", "TextBox 13"):
-        encoger(shape_by_name(s, caja), 0.8, 9.5)
+    igualar_letra([shape_by_name(s, caja) for caja in ("TextBox 7", "TextBox 10", "TextBox 13")], 0.8, 10)
     set_text(s, "TextBox 15", "Pregunta de investigación")
     set_text(s, "TextBox 16", "¿Aporta algo hibridar PSO y GA?")
     set_text(s, "TextBox 17", [f"Con el mismo presupuesto, pequeño, de {PRESUPUESTO} solicitudes por corrida, ¿un híbrido PSO+GA llega al óptimo exacto con más fiabilidad que PSO, que GA y que la búsqueda aleatoria?",
@@ -1747,7 +1843,7 @@ def main(argv=None) -> None:
     # ==== 4. OBJETIVOS (ex 7)
     s = S(7)
     titulo(s, K1, "Objetivo general y objetivos específicos")
-    set_text(s, "TextBox 6", "Desarrollar y validar un marco metodológico para implementar y comparar metaheurísticas, clásicas e híbridas, en el dimensionamiento óptimo de sistemas renovables con hidrógeno verde, sustentando las conclusiones en evidencia experimental replicada y auditable.")
+    set_text(s, "TextBox 6", "Evaluar el desempeño de metaheurísticas clásicas y de un híbrido PSO+GA en el dimensionamiento óptimo de un sistema renovable con hidrógeno verde, analizando la calidad de sus soluciones frente al óptimo exacto, su convergencia y su consistencia con un protocolo estadístico fijado a priori.")
     set_text(s, "TextBox 7", "El problema")
     set_text(s, "TextBox 8", ["1. Analizar el modelo: variables, objetivo y restricciones",
                               "2. Implementar y verificar el simulador",
@@ -1758,9 +1854,9 @@ def main(argv=None) -> None:
     set_text(s, "TextBox 11", "La evidencia")
     set_text(s, "TextBox 12", ["6. Caracterizar el desempeño con estadística descriptiva, contrastes planificados y tamaños de efecto",
                                "7. Determinar la sensibilidad a restricciones y supuestos de datos"])
-    set_notes(s, "[0:50] El objetivo general es desarrollar y validar un marco metodológico para implementar y comparar "
-                 "metaheurísticas, clásicas e híbridas, en este problema, con conclusiones sustentadas en evidencia replicada "
-                 "y auditable. Los siete objetivos específicos se agrupan en tres. Los cuatro primeros construyen el problema: "
+    set_notes(s, "[0:50] El objetivo general es evaluar el desempeño de metaheurísticas clásicas y de un híbrido PSO+GA en "
+                 "este problema: qué tan cerca del óptimo exacto terminan, cómo convergen y qué tan consistentes son entre "
+                 "corridas, con un protocolo estadístico fijado de antemano. Los siete objetivos específicos se agrupan en tres. Los cuatro primeros construyen el problema: "
                  "analizar el modelo, implementar y verificar el simulador, evaluar sus supuestos y formular instancias con su "
                  "óptimo exacto. El quinto es la comparación de las metaheurísticas y el híbrido, con el mismo presupuesto y "
                  "frente a una línea base. Y los dos últimos son la evidencia: caracterizar el desempeño con estadística y medir "
@@ -1792,6 +1888,10 @@ def main(argv=None) -> None:
                                    num(i0["battery_step_mw"], 0), num(i0["battery_max_mw"], 0))],
                                ["k", " ", "duración de la batería ∈ {{{}}} h".format(durs)]])
     encoger(shape_by_name(s, "TextBox 33"), 1.25, 9.0)
+    # Las variables de decisión van en rojo, el mismo código de color de las ecuaciones de la lámina siguiente.
+    colorear(shape_by_name(s, "TextBox 30"), RED)
+    for p in shape_by_name(s, "TextBox 33").text_frame.paragraphs:
+        p.runs[0].font.color.rgb = RGBColor.from_string(RED)
     set_notes(s, "[1:00] Este es el sistema. Una capacidad renovable total fija se reparte entre eólica y fotovoltaica; todo "
                  "llega a un bus que alimenta primero al electrolizador; el excedente carga la batería y el resto se vende a "
                  "la red. Las decisiones son cuatro: la capacidad eólica, que es continua, y con ella queda fijada la "
@@ -1810,12 +1910,15 @@ def main(argv=None) -> None:
                            "C1 y C4 los impone el despacho; C2 y C3, el dominio; C5 solo se conoce al terminar el año. Dos diseños se comparan por reglas de Deb: factibilidad y luego LCOE.")):
         add_box(s, x, 3.72, 4.4, 1.0, [], fill=LIGHT, name="Modelo tarjeta " + cab[:5])
         add_label(s, x + 0.15, 3.77, 4.1, 0.28, [[cab, ""]], size=11, color=NAVY)
-        add_label(s, x + 0.15, 4.06, 4.1, 0.62, [texto], size=9.5, ajustar=True, minimo=8.5)
+        add_label(s, x + 0.15, 4.06, 4.1, 0.64, [texto], size=10.5, ajustar=True, minimo=10)
     set_notes(s, "[1:10] El modelo en una vista. Se minimiza el costo nivelado de la energía, el LCOE: el costo anualizado "
                  "del sistema dividido por la energía útil del año, la que va al electrolizador más la vendida. Las "
                  "restricciones son cinco. C1, el balance de potencia en cada hora. C2, la capacidad renovable total fija. C3, "
                  "el tamaño del electrolizador. C4, la operación: el estado de carga y la potencia de la batería, y la carga "
-                 "mínima del electrolizador. Y C5, la venta anual a la red no puede superar un tope. Una aclaración: no uso "
+                 "mínima del electrolizador. Y C5, la venta anual a la red no puede superar un tope. En rojo están las "
+                 "cuatro decisiones: el optimizador solo mueve esas. C2 reparte la capacidad con W, C3 dimensiona el "
+                 "electrolizador con n E, C4 acota la batería con su potencia B P y su duración k, y C5 depende de todo x. "
+                 "C1 no tiene decisiones: lo resuelve el despacho de cada hora. Una aclaración: no uso "
                  "una probabilidad de pérdida de carga, porque no hay una demanda que abastecer; la confiabilidad entra como "
                  "balance exacto y como tope de venta. Lo importante para el optimizador es la columna de la derecha: C1 y C4 "
                  "las impone el despacho, C2 y C3 el dominio, pero C5 solo se sabe al terminar de simular el año. Es una caja "
@@ -1938,6 +2041,10 @@ def main(argv=None) -> None:
         caja.height = Inches(1.9)
         set_size(caja, 12)
         encoger(caja, 1.9, 10)
+    # Los colores de PSO y GA son los de todos los gráficos; la franja va en el color de PSO+GA.
+    rellenar(shape_by_name(s, "Rounded Rectangle 8"), LIGHT)
+    colorear(shape_by_name(s, "TextBox 6"), COLOR_ALG["pso"])
+    colorear(shape_by_name(s, "TextBox 9"), COLOR_ALG["ga"])
     pct_hijos = pct((ITER - 1) * HIJOS / PRESUPUESTO, 0)
     add_box(s, 0.5, 3.74, 9.0, 0.98, [], fill=BROWN, name="Hibrido franja")
     add_label(s, 0.7, 3.82, 8.6, 0.84, [
@@ -1989,7 +2096,8 @@ def main(argv=None) -> None:
     titulo(s, K4 + " · DISEÑO", "Banco de pruebas: óptimo conocido y tres preguntas")
     dibujar_banco_pruebas(s, d, bf_total)
     set_notes(s, f"[1:00] El banco de pruebas son las {d['n_inst']} instancias que ya vimos, cada una con su óptimo exacto, "
-                 "así que la variable de respuesta es la brecha a un valor conocido y no al mejor que se haya visto. Son {d['n_alg']} algoritmos por {d['n_inst']} instancias por {d['replicas']} réplicas: "
+                 "así que la variable de respuesta es la brecha a un valor conocido y no al mejor que se haya visto. "
+                 f"Son {d['n_alg']} algoritmos por {d['n_inst']} instancias por {d['replicas']} réplicas: "
                  f"{entero(d['corridas'])} corridas, todas con {solicitudes} solicitudes. Y tres preguntas, cada una con su "
                  "prueba. P1: en una instancia, ¿el híbrido difiere del rival? Mann-Whitney, con el tamaño de efecto A12 y Holm. "
                  f"P2: ¿y en general, sobre las {d['n_inst']}? Wilcoxon pareado sobre las medianas. P3: ¿hay diferencias entre "
@@ -2004,13 +2112,11 @@ def main(argv=None) -> None:
     conv = lectura_convergencia(d)
     red = conv["reduccion"]
     lider_mitad = enumerar([lab(a) for a in conv["lider_mitad"]])
-    add_label(s, 0.5, 4.22, 9.0, 0.5, [
-        ["Mediana e IQR ", f"de la brecha al óptimo exacto en {replicas} corridas por algoritmo. Brecha mediana final por instancia: "
-                           + frase_brechas_finales(d, ("pso_ga", "pso", "ga", "random")) + "."],
-        ["Rango medio de los siete: ", f"PSO+GA es 1.º entre {entero(conv['desde'])} y {entero(conv['hasta'])} solicitudes; "
-                                       f"a {entero(conv['mitad'])} lidera {lider_mitad}; desde {entero(conv['estable'])}, "
-                                       "ningún algoritmo se aparta más de un lugar de su puesto final."]],
-        size=10, ajustar=True)
+    add_label(s, 0.5, 4.3, 9.0, 0.42, [
+        [f"Mediana e IQR de {replicas} corridas. ",
+         f"En rango medio de los siete, PSO+GA es 1.º entre {entero(conv['desde'])} y {entero(conv['hasta'])} solicitudes; "
+         f"desde {entero(conv['estable'])}, ningún algoritmo se mueve más de un puesto."]],
+        size=10.5, ajustar=True, minimo=10)
     g_h = brechas_medianas(d, H)
     set_notes(s, "[1:20] Primero, la convergencia. Cada panel es una instancia; el eje horizontal son las solicitudes "
                  "acumuladas, así que en cada punto todos han gastado lo mismo; el vertical es la brecha al óptimo exacto, la "
@@ -2021,7 +2127,9 @@ def main(argv=None) -> None:
                  f"buscaba la inyección. Pero después se estanca: a mitad del presupuesto ya lidera {lider_mitad}, y en la "
                  f"segunda mitad la brecha del híbrido baja solo un {num(red[H], 0)} por ciento, mientras GWO, SHO y WOA la "
                  f"reducen un {num(red['gwo'], 0)}, un {num(red['sho'], 0)} y un {num(red['woa'], 0)} por ciento. Al agotar las "
-                 f"{solicitudes} solicitudes, la brecha mediana de PSO+GA va de {rango(g_h)} por ciento según la instancia. Esto "
+                 f"{solicitudes} solicitudes, la brecha mediana de PSO+GA va de {rango(g_h)} por ciento según la instancia; la "
+                 f"de PSO, de {rango(brechas_medianas(d, 'pso'))}; la de GA, de {rango(brechas_medianas(d, 'ga'))}; y la de "
+                 f"RANDOM, de {rango(brechas_medianas(d, 'random'))}. Esto "
                  "es descriptivo: las pruebas vienen después. [Si preguntan si con menos presupuesto ganaría el híbrido:] No se "
                  "puede concluir: GWO, WOA y SHO ajustan su paso de exploración a explotación al número de iteraciones, así que "
                  f"con menos presupuesto habrían explotado antes. El orden es relativo a {solicitudes} solicitudes.")
@@ -2033,11 +2141,41 @@ def main(argv=None) -> None:
     titulo(s, K4 + " · ESTABILIDAD", titulo_estabilidad(d), dos_lineas=True)
     marca_provisional(s, d)
     add_fig(s, "pres_brecha_siete.png", 0.5, 1.1)
-    add_label(s, 0.5, 3.93, 9.0, 0.8, [
-        ["Brecha mediana media: ", "; ".join("{} {} %".format(lab(a), num(m_est.loc[a, "median_gap_pct"], 2)) for a in est["o_med"]) + "."],
-        ["IQR medio [pp]: ", "; ".join("{} {}".format(lab(a), num(m_est.loc[a, "iqr_pct"], 2)) for a in est["o_iqr"]) + "."],
-        ["Cajas: ", f"{replicas} corridas por algoritmo e instancia, ordenadas por rango medio de Friedman (de mejor a peor)."]],
-        size=9.5, ajustar=True, minimo=8.5)
+    # Una tarjeta por algoritmo, en el orden del gráfico (rango medio de Friedman).
+    orden = [a for a in d["ranks"]["algorithm"] if a in m_est.index]
+    gx = 0.08
+    wt = (9.0 - gx * (len(orden) - 1)) / len(orden)
+    for k, a in enumerate(orden):
+        x = 0.5 + k * (wt + gx)
+        caja = add_box(s, x, 3.88, wt, 0.76, [], fill=LIGHT, name=f"Estabilidad {a}")
+        if a == H:
+            caja.line.fill.solid()
+            caja.line.color.rgb = RGBColor.from_string(BROWN)
+            caja.line.width = Pt(1.5)
+        add_label(s, x + 0.04, 3.89, wt - 0.08, 0.22, [[lab(a), ""]], size=11, color=COLOR_ALG[a], align=PP_ALIGN.CENTER)
+        tb = add_label(s, x + 0.04, 4.1, wt - 0.08, 0.52,
+                       ["mediana {} %".format(num(m_est.loc[a, "median_gap_pct"], 2)),
+                        "IQR {} pp".format(num(m_est.loc[a, "iqr_pct"], 2)),
+                        "DE {} pp".format(num(m_est.loc[a, "std_pct"], 2))], size=10, align=PP_ALIGN.CENTER)
+        for p in tb.text_frame.paragraphs:
+            p.space_after = Pt(0)
+        # La desviación estándar va solo como dato: en gris, por debajo del IQR que manda.
+        tb.text_frame.paragraphs[2].runs[0].font.color.rgb = RGBColor.from_string("8A8F99")
+    add_label(s, 0.5, 4.67, 9.0, 0.22, [f"Promedio en {d['n_inst']} instancias × {replicas} corridas · orden por rango medio "
+                                        "de Friedman · dispersión: IQR; la DE, en gris, solo como dato"],
+              size=10, color="6B7280", italic=True, align=PP_ALIGN.CENTER)
+    o_std = list(m_est["std_pct"].sort_values().index)
+    a_infla = (m_est["std_pct"] - m_est["iqr_pct"]).idxmax()   # donde más se separa la DE del IQR
+    p_std = o_std.index(H) + 1
+    nota_de = (f"La desviación estándar está en gris, solo como dato. La dispersión la comparo con el IQR porque las "
+               f"brechas están acotadas en cero, son asimétricas y tienen atípicos, y unas pocas corridas extremas inflan "
+               f"la desviación: {lab(a_infla)} tiene un IQR medio de {num(m_est.loc[a_infla, 'iqr_pct'], 2)} puntos y una "
+               f"desviación de {num(m_est.loc[a_infla, 'std_pct'], 2)}. Por lo mismo, todas las pruebas que siguen usan rangos.")
+    if p_std != est["p_iqr"]:
+        nota_de += (f" [Si preguntan por qué con la desviación el orden cambia:] ordenado por desviación estándar, PSO+GA "
+                    f"sería {p_std}.º y no {est['p_iqr']}.º. Ese orden lo mueven las colas de la distribución, que es "
+                    "justamente lo que el IQR no deja pesar; la tesis conserva la desviación como descriptor, pero no la "
+                    "interpreta sola como consistencia.")
     set_notes(s, f"[1:00] Como son algoritmos estocásticos, un resultado no basta: esta es la distribución de la brecha final "
                  f"en las {replicas} corridas, una caja por algoritmo en cada instancia, ordenados de izquierda a derecha por "
                  f"su rango medio. Las cajas más bajas son de {lab(est['o_med'][0])} y {lab(est['o_med'][1])}. Promediando sobre "
@@ -2045,7 +2183,7 @@ def main(argv=None) -> None:
                  f"{num(m_est.loc[H, 'median_gap_pct'], 2)} por ciento, y {est['p_iqr']}.º en dispersión, con un rango "
                  f"intercuartil medio de {num(m_est.loc[H, 'iqr_pct'], 2)} puntos. Es menos disperso que "
                  f"{enumerar([lab(a) for a in est['menos_que']])}, y más que {enumerar([lab(a) for a in est['mas_que']])}. "
-                 "Y las brechas están acotadas en cero y son asimétricas: por eso todas las pruebas que siguen usan rangos.")
+                 + nota_de)
 
     # ==== 15. P1: TABLA +/≈/−
     s = s_p1_tabla
@@ -2074,52 +2212,73 @@ def main(argv=None) -> None:
         pintar_celda(t.cell(i, len(codes) + 1), fill=GRIS_SUAVE, bold=True, align=PP_ALIGN.CENTER)
     caja = shape_by_name(s, "TextBox 6")
     caja.top = Inches(1.12 + 0.33 * len(filas) + 0.14)
-    set_paragraphs(caja, [f"Cada celda: símbolo y Â12 (> 0,5: PSO+GA obtiene menor LCOE). «+» PSO+GA significativamente mejor, «−» significativamente peor, «≈» sin evidencia de diferencia (Mann–Whitney, Holm sobre las {n_p1} instancias de cada par, α = {alfa}).",
-                          "Significativo no es lo mismo que relevante: " + frase_magnitud(d, rivales),
-                          "Las tres primeras filas son los contrastes confirmatorios; GWO, SHO y WOA completan la familia de control."])
-    encoger(caja, 4.72 - (1.12 + 0.33 * len(filas) + 0.14), 9.0)
+    set_paragraphs(caja, [f"«+» PSO+GA significativamente mejor, «−» peor, «≈» sin evidencia de diferencia; el número es Â12 (> 0,5 favorece a PSO+GA). "
+                          f"Mann–Whitney, Holm sobre las {n_p1} instancias de cada par, α = {alfa}.",
+                          "Significativo no es lo mismo que relevante: " + frase_magnitud(d, rivales)])
+    set_size(caja, 10.5)
+    encoger(caja, 4.74 - (1.12 + 0.33 * len(filas) + 0.14), 10.0)
     set_notes(s, "[1:10] Ahora las pruebas. Primera pregunta: en una instancia, ¿PSO+GA difiere del rival? Cada celda es una "
                  "instancia: un más significa que PSO+GA es significativamente mejor; un menos, significativamente peor; y el "
                  "aproximado, que no hay evidencia de diferencia; el número es el tamaño de efecto A12. En total, PSO+GA suma "
                  f"{tot['+']} más, {tot['=']} aproximados y {tot['-']} menos en {tot['n']} contrastes. Las tres primeras filas son "
                  "las confirmatorias: " + voz_p1_grupo(d, CONFIRMATORIOS) + " Frente al resto: " + voz_p1_grupo(d, RESTO_CONTROL)
-                 + " Y una precaución: significativo no es lo mismo que relevante; en unidades del problema, " + frase_magnitud(d, rivales))
+                 + " Y una precaución: significativo no es lo mismo que relevante; en unidades del problema, " + frase_magnitud(d, rivales)
+                 + f" [Si preguntan cómo sale una celda: cálculo paso a paso en la lámina §calc_p1§; los {tot['n']} valores p, en la §calc_p1t§.]")
 
-    # ==== 16. P2: EN GENERAL
+    # ==== 16. P2: EN GENERAL (cinco columnas; las tres pruebas completas van al respaldo «P2 · robustez»)
     s = s_p2
     titulo(s, K4 + " · P2 · EN GENERAL", titulo_p2(d), dos_lineas=True)
     marca_provisional(s, d)
-    filas = [["PSO+GA frente a", "Medianas: gana–empata–pierde", "Wilcoxon p", "p Holm", "p brecha relativa", "p signos", "HL pareado [pp]", "Lectura"]]
-    veredictos = []
+    alfa_num = float(d["design"]["alpha"])
+    filas = [["PSO+GA frente a", "Instancias a favor", "p Holm", "HL [pp]", "Lectura"]]
+    veredictos, no_robustos = [], []
     for b in rivales:
         f = fila_p2(d, H, b)
         v = veredicto_p2(f)
         veredictos.append(v)
         if f is None:
-            filas.append([papel.get(b, lab(b))] + ["--"] * 7)
+            filas.append([papel.get(b, lab(b))] + ["--"] * 4)
             continue
-        filas.append([papel.get(b, lab(b)), "{}–{}–{}".format(int(f["gana_mediana"]), int(f["empata_mediana"]), int(f["pierde_mediana"])),
-                      pvalor(f["p_value"]), pvalor(f["p_value_holm"]), pvalor(f["p_value_relativa"]), pvalor(f["p_value_signos"]),
-                      num(f["hl_pareado_gap_pp"], 2), {"mejor": "PSO+GA mejor", "peor": "PSO+GA peor", "sin": "sin evidencia"}.get(v, "--")])
-    t = fill_table(s, "Table 5", filas, [1.5, 1.45, 0.95, 0.85, 1.0, 0.85, 1.0, 1.4], font_pt=10, row_height_in=0.3, top_in=1.12)
-    t.rows[0].height = Inches(0.44)
+        empates = int(f["empata_mediana"])
+        a_favor = "{} de {}".format(int(f["gana_mediana"]), int(f["n_instances"]))
+        if empates:
+            a_favor += " ({} empate{})".format(empates, "s" if empates > 1 else "")
+        lectura = {"mejor": "PSO+GA mejor", "peor": "PSO+GA peor", "sin": "sin evidencia"}.get(v, "--")
+        if not coincide_p2(f, alfa_num):   # las tres pruebas no deciden lo mismo: se marca y se explica al pie
+            lectura += " *"
+            no_robustos.append((b, v, discrepancias_p2(f, alfa_num)))
+        filas.append([papel.get(b, lab(b)), a_favor, pvalor(f["p_value_holm"]), num(f["hl_pareado_gap_pp"], 2), lectura])
+    t = fill_table(s, "Table 5", filas, [1.9, 1.7, 1.3, 1.5, 2.6], font_pt=11, row_height_in=0.34, top_in=1.12)
+    t.rows[0].height = Inches(0.4)
     for i, v in enumerate(veredictos, 1):
         for j in range(1, len(filas[0])):
             pintar_celda(t.cell(i, j), align=PP_ALIGN.CENTER)
         pintar_celda(t.cell(i, len(filas[0]) - 1), fill={"mejor": VERDE_SUAVE, "peor": ROJO_SUAVE}.get(v, GRIS_SUAVE), bold=v in ("mejor", "peor"))
-    y_pie = 1.12 + 0.44 + 0.3 * (len(filas) - 1) + 0.14
-    caja = shape_by_name(s, "TextBox 6")
-    caja.top = Inches(y_pie)
-    pi = potencia(d, "instancias")
-    set_paragraphs(caja, [f"Unidad de análisis: la instancia (una mediana por algoritmo, pareadas). Wilcoxon de rangos con signo, Holm dentro de la familia de control, α = {alfa}. HL < 0: menor brecha de PSO+GA.",
-                          "Robustez: " + frase_robustez(d),
-                          "Potencia: " + frase_potencia(d) + " «Sin evidencia de diferencia» no significa «iguales»."])
-    encoger(caja, 4.74 - y_pie, 8.5)
-    set_notes(s, "[1:00] Segunda pregunta: ¿y en general? La tabla pequeña de valores p. Aquí la unidad de análisis es la "
-                 "instancia: una mediana por algoritmo, comparadas de forma pareada con Wilcoxon y corregidas con Holm. "
-                 + voz_p2_grupo(d, CONFIRMATORIOS) + " " + voz_robustez(d) + " Y con la potencia a la vista: "
-                 + frase_potencia_breve(d) + " Por eso, donde no hay significancia, la lectura es «sin evidencia de "
-                 "diferencia», no «son iguales». Esta tabla es la que descarta que la diferencia con PSO sea suerte.")
+    y_pie_p2 = 1.12 + 0.4 + 0.34 * (len(filas) - 1) + 0.14
+    shape_by_name(s, "TextBox 6").top = Inches(y_pie_p2)
+    # El pie y las notas citan el número de la lámina de respaldo: se escriben al final, con el orden ya fijo («§N§»).
+    if no_robustos:
+        detalle = "; ".join(
+            "frente a {}, {}: {}".format(
+                lab(b), "significativo, pero no robusto" if v in ("mejor", "peor") else "sin evidencia con Wilcoxon, pero las pruebas no coinciden",
+                ", ".join(f"{nombre} da p = {pvalor(p)}" for nombre, p in disc))
+            for b, v, disc in no_robustos)
+        nota_rob = "* " + detalle[0].upper() + detalle[1:] + ". Las tres pruebas, en la lámina §N§ (respaldo)."
+    else:
+        nota_rob = "Las tres pruebas (Wilcoxon sobre el LCOE y sobre la brecha relativa, y signos), en la lámina §N§ (respaldo)."
+    pie_p2 = [f"Una mediana por algoritmo en cada instancia; Wilcoxon pareado sobre las {d['n_inst']} instancias, con Holm "
+              f"(α = {alfa}). HL: diferencia típica de brecha; negativa, PSO+GA más cerca del óptimo.",
+              nota_rob,
+              "Potencia: " + frase_potencia_breve(d) + " «Sin evidencia» no significa «iguales»."]
+    notas_p2 = ("[1:00] Segunda pregunta: ¿y en general? Aquí la unidad de análisis es la instancia: una mediana por "
+                "algoritmo, comparadas de forma pareada con Wilcoxon y corregidas con Holm. La tabla deja lo que decide: en "
+                "cuántas instancias gana PSO+GA, el p ajustado y el tamaño del efecto. "
+                + voz_p2_grupo(d, CONFIRMATORIOS) + " " + voz_robustez(d)
+                + (" El asterisco lo marca en la tabla." if no_robustos else "")
+                + " Y con la potencia a la vista: " + frase_potencia_breve(d) + " Por eso, donde no hay significancia, la "
+                "lectura es «sin evidencia de diferencia», no «son iguales». Esta tabla es la que descarta que la diferencia "
+                "con PSO sea suerte. [Si preguntan por los p sin corregir o por las otras dos pruebas: lámina de respaldo §N§. "
+                "Cálculo paso a paso de W, p y HL: lámina §calc_p2§; diferencias por instancia y Holm de los seis: §calc_p2t§.]")
 
     # ==== 17. P3: FRIEDMAN Y DIFERENCIA CRÍTICA
     s = s_p3
@@ -2143,7 +2302,8 @@ def main(argv=None) -> None:
                  + (" En el post-hoc de Nemenyi, " + frase_posthoc(d) if q3["procede"]
                     else " Por eso el diagrama queda como una descripción de los rangos medios, no como un contraste.")
                  + " Las barras negras unen algoritmos cuyos rangos difieren menos que la diferencia crítica. En cuanto al "
-                 "híbrido: " + frase_puesto(d))
+                 "híbrido: " + frase_puesto(d)
+                 + " [Si preguntan cómo salen χ², F o la diferencia crítica: cálculo paso a paso en la lámina §calc_p3§.]")
 
     # ==== 18. LECTURA: USO DEL PRESUPUESTO
     s = s_lectura
@@ -2219,8 +2379,8 @@ def main(argv=None) -> None:
     y_pie = 1.05 + 0.28 + 0.42 * (len(filas) - 1) + 0.06
     caja = shape_by_name(s, "TextBox 6")
     caja.top = Inches(y_pie)
-    set_paragraphs(caja, [[ "Objetivo general: el marco se valida por tres vías independientes: pruebas deterministas del simulador, "
-                            "reproducción parcial de un caso publicado y el óptimo exacto contra el que se mide cada corrida."]])
+    pie_og, nota_og = respuesta_objetivo_general(d)
+    set_paragraphs(caja, [[pie_og]])
     encoger(caja, 4.78 - y_pie, 8.5)
     set_notes(s, "[1:20] Respondo cada objetivo. Uno: el modelo quedó analizado, con cuatro decisiones, el LCOE como objetivo "
                  "y cinco restricciones. Dos: el simulador está verificado; reproduce de forma estrecha la mayoría de los "
@@ -2230,8 +2390,7 @@ def main(argv=None) -> None:
                  "bajo un contrato de presupuesto; el orden que obtengo es relativo a ese presupuesto. Seis: el desempeño "
                  "quedó caracterizado con el protocolo de siete pasos; con ocho instancias, en general solo se detectan efectos "
                  "grandes. Y siete: la sensibilidad muestra que el límite de venta a la red es la restricción que más pesa. "
-                 "El objetivo general se cumple porque el marco se valida por tres vías independientes: las pruebas del "
-                 "simulador, la reproducción de un caso publicado y el óptimo exacto contra el que se mide cada corrida.")
+                 + nota_og)
 
     # ==== 21. QUÉ APORTÓ LA HIBRIDACIÓN Y TRABAJO FUTURO (molde 23)
     s = s_aporte
@@ -2240,15 +2399,23 @@ def main(argv=None) -> None:
     for nombre in ("Rounded Rectangle 5", "Rounded Rectangle 8"):
         shape_by_name(s, nombre).height = Inches(3.6)
     set_text(s, "TextBox 6", "Qué ganó y qué no ganó PSO+GA")
-    set_text(s, "TextBox 7", ["✓ " + x for x in bh["gano"]] + ["✗ " + x for x in bh["no"]]
-             + ["→ La inyección no es gratuita: redistribuye un presupuesto fijo entre enjambre y recombinación"])
-    shape_by_name(s, "TextBox 7").height = Inches(3.0)
-    encoger(shape_by_name(s, "TextBox 7"), 3.0, 9.0)
+    marcas = ([("✓ ", x, GREEN) for x in bh["gano"]] + [("✗ ", x, RED) for x in bh["no"]]
+              + [("→ ", "La inyección no es gratuita: redistribuye un presupuesto fijo entre enjambre y recombinación", NAVY)])
+    set_text(s, "TextBox 7", [[m, x] for m, x, _ in marcas])
+    caja7 = shape_by_name(s, "TextBox 7")
+    for p, (_, _, color) in zip(caja7.text_frame.paragraphs, marcas):
+        p.runs[0].font.color.rgb = RGBColor.from_string(color)
+        p.runs[0].font.bold = True
+    caja7.height = Inches(3.0)
+    encoger(caja7, 3.0, 9.5)
+    # «Trabajo futuro» no es una limitación: tarjeta neutra, sin el rojo de la plantilla.
+    rellenar(shape_by_name(s, "Rounded Rectangle 8"), LIGHT)
     set_text(s, "TextBox 9", "Trabajo futuro")
+    colorear(shape_by_name(s, "TextBox 9"), NAVY)
     set_text(s, "TextBox 10", ["Inyección adaptativa: activar el GA solo cuando el enjambre se estanca, con ablación del número de hijos y de su memoria",
                                "Varios presupuestos y más instancias, años y sitios, para ganar potencia estadística",
                                "Formulación multiobjetivo, con capacidad renovable libre y demanda de hidrógeno"])
-    encoger(shape_by_name(s, "TextBox 10"), 2.45, 9.0)
+    encoger(shape_by_name(s, "TextBox 10"), 2.45, 9.5)
     set_notes(s, "[1:00] ¿En qué ganó concretamente la hibridación? " + ". ".join(bh["gano"]) + ". ¿En qué no? "
                  + ". ".join(bh["no"]) + ". La lectura es que la inyección genética hace lo que se esperaba al principio, "
                  "acelerar, pero no corrige el estancamiento: con un presupuesto fijo, cada hijo del GA es una evaluación que el "
@@ -2391,6 +2558,53 @@ def main(argv=None) -> None:
                  + voz_p1_grupo(d, RESTO_CONTROL) + " En general: " + voz_p2_grupo(d, RESTO_CONTROL)
                  + " " + respuesta_recorte(d))
 
+    # ==== R10b. P2 CON TRES PRUEBAS (la tabla completa que la lámina P2 del cuerpo resume)
+    s = s_p2_rob
+    rivales_p2 = list(CONFIRMATORIOS) + list(RESTO_CONTROL)
+    papel_p2 = {"pso": "PSO (padre)", "ga": "GA (padre)", "random": "RANDOM (base)"}
+    alfa_num = float(d["design"]["alpha"])
+    fam = d["p2"][d["p2"]["family"] == "control"]
+    excepciones = [lab(f["algoritmo_b"]) for _, f in fam.iterrows() if not coincide_p2(f, alfa_num)]
+    iguales = len(fam) - len(excepciones)
+    titulo_rob = "P2 con tres pruebas: coinciden en {} de {} contrastes".format(iguales, len(fam))
+    if excepciones:
+        titulo_rob += ("; la excepción es " if len(excepciones) == 1 else "; las excepciones son ") + enumerar(excepciones)
+    titulo(s, "RESPALDO · P2 · ROBUSTEZ", titulo_rob, dos_lineas=True)
+    marca_provisional(s, d)
+    filas = [["PSO+GA frente a", "Medianas: gana–empata–pierde", "Wilcoxon p", "p Holm", "p brecha relativa", "p signos", "HL pareado [pp]", "Lectura"]]
+    veredictos = []
+    for b in rivales_p2:
+        f = fila_p2(d, H, b)
+        v = veredicto_p2(f)
+        veredictos.append(v)
+        if f is None:
+            filas.append([papel_p2.get(b, lab(b))] + ["--"] * 7)
+            continue
+        filas.append([papel_p2.get(b, lab(b)), "{}–{}–{}".format(int(f["gana_mediana"]), int(f["empata_mediana"]), int(f["pierde_mediana"])),
+                      pvalor(f["p_value"]), pvalor(f["p_value_holm"]), pvalor(f["p_value_relativa"]), pvalor(f["p_value_signos"]),
+                      num(f["hl_pareado_gap_pp"], 2), {"mejor": "PSO+GA mejor", "peor": "PSO+GA peor", "sin": "sin evidencia"}.get(v, "--")])
+    t = fill_table(s, "Table 5", filas, [1.5, 1.45, 0.95, 0.85, 1.0, 0.85, 1.0, 1.4], font_pt=10, row_height_in=0.3, top_in=1.12)
+    t.rows[0].height = Inches(0.44)
+    for i, v in enumerate(veredictos, 1):
+        for j in range(1, len(filas[0])):
+            pintar_celda(t.cell(i, j), align=PP_ALIGN.CENTER)
+        pintar_celda(t.cell(i, len(filas[0]) - 1), fill={"mejor": VERDE_SUAVE, "peor": ROJO_SUAVE}.get(v, GRIS_SUAVE), bold=v in ("mejor", "peor"))
+    y_pie = 1.12 + 0.44 + 0.3 * (len(filas) - 1) + 0.14
+    caja = shape_by_name(s, "TextBox 6")
+    caja.top = Inches(y_pie)
+    # Con n instancias, el menor p exacto de Wilcoxon bilateral es 2/2^n; Holm lo multiplica por el tamaño de la familia.
+    p_min = 2 / 2 ** d["n_inst"]
+    set_paragraphs(caja, [
+        frase_robustez(d),
+        "Wilcoxon sobre el LCOE es la prueba principal y la única que decide (columna p Holm); la brecha relativa y los signos "
+        f"son controles, con p sin corregir. Holm corrige la familia de {len(fam)} contrastes.",
+        f"Con {d['n_inst']} instancias, el menor p exacto de Wilcoxon bilateral es 2/{2 ** d['n_inst']} ≈ {pvalor(p_min)}; Holm "
+        f"multiplica el menor por {len(fam)} ({pvalor(min(1.0, p_min * len(fam)))}) y no deja bajar a los siguientes: por eso "
+        "se repiten esos dos valores."])
+    set_size(caja, 10.5)
+    encoger(caja, 4.76 - y_pie, 10.0)
+    set_notes(s, "[RESPALDO] Usar si preguntan por la robustez de P2 o por los valores p sin corregir. " + voz_robustez(d))
+
     # ==== R11. CADA CLÁSICA FRENTE A RANDOM
     s = s_base
     n_aprenden = [a for a in CLASICAS if veredicto_p2(fila_p2(d, a, "random")) == "mejor"]
@@ -2456,15 +2670,251 @@ def main(argv=None) -> None:
         for _, r in rk.iterrows():
             filas.append([lab(r["algorithm"]), num(r["median"], 6), num(r["iqr"], 6), num(r["best"], 6), num(r["worst"], 6),
                           num(r["median_gap_pct"], 3), pct(r["success_0.1pct"], 0), pct(r["success_0.5pct"], 0), pct(r["success_1.0pct"], 0)])
-        fill_table(s, "Table 5", filas, [1.1, 1.0, 1.0, 1.0, 1.0, 1.1, 0.9, 0.9, 0.9], font_pt=10, row_height_in=0.3)
+        tabla = fill_table(s, "Table 5", filas, [1.1, 1.0, 1.0, 1.0, 1.0, 1.1, 0.9, 0.9, 0.9], font_pt=10, row_height_in=0.3)
+        # El mejor de cada columna, comparado al valor que se muestra: los empates se marcan todos.
+        ganadores = {}
+        for j, (col, escala, dec, mejor) in enumerate(CRITERIOS_CALIDAD, 1):
+            vals = [round(escala * float(r[col]), dec) for _, r in rk.iterrows()]
+            validos = [v for v in vals if not math.isnan(v)]
+            if not validos:
+                continue
+            meta = mejor(validos)
+            ganadores[filas[0][j]] = [lab(a) for a, v in zip(rk["algorithm"], vals) if v == meta]
+            for i, v in enumerate(vals, 1):
+                if v == meta:
+                    pintar_celda(tabla.cell(i, j), fill=VERDE_SUAVE, bold=True)
         o = bf.loc[c]
         corridas_c = int(rk["runs"].max()) if len(rk) else 0
         set_text(s, "TextBox 6", f"LCOE en CNY/kWh. Brecha respecto del óptimo exacto de {c} ({num(o['optimum_lcoe_cny_per_kwh'], 6)}; "
                                  f"W = {num(o['optimum_wind_mw'], 2)} MW, E = {num(o['optimum_electrolyzer_mw'], 1)} MW, B = {num(o['optimum_battery_mw'], 1)} MW × {num(o['optimum_battery_duration_h'], 0)} h). "
                                  f"{corridas_c} corridas por algoritmo; factibles, como mínimo, {int(rk['feasible_runs'].min()) if len(rk) else 0} de {corridas_c}. "
-                                 "Las tres últimas columnas son la fracción de corridas a menos de esa brecha.")
+                                 "Las tres últimas columnas son la fracción de corridas a menos de esa brecha. En verde y negrita, el "
+                                 "mejor de cada columna: el menor en las cinco primeras y el mayor en las tasas; los empates se marcan todos.")
+        # Columnas con los mismos ganadores se agrupan: «mediana y brecha med. %, SHO».
+        grupos = {}
+        for columna, algs in ganadores.items():
+            if columna[0].isalpha() and not columna.split()[0].isupper():   # «Mediana» → «mediana»; «IQR» queda
+                columna = columna[0].lower() + columna[1:]
+            grupos.setdefault(tuple(algs), []).append(columna)
+        resumen = "; ".join(f"{enumerar(cols)}, {enumerar(list(algs))}" for algs, cols in grupos.items())
         set_notes(s, f"[RESPALDO] Usar si preguntan por valores exactos en {c}. Mediana, IQR, mejor, peor, brecha mediana al "
-                     f"óptimo exacto y tasas de éxito de los {len(rk)} algoritmos, ordenados por mediana.")
+                     f"óptimo exacto y tasas de éxito de los {len(rk)} algoritmos, ordenados por mediana. En verde, el mejor "
+                     f"de cada columna: {resumen}.")
+
+    # ======================================================================================
+    # RESPALDO DE CÁLCULO (P1, P2 y P3): cada cifra se recalcula y se compara con los CSV
+    # ======================================================================================
+    calc = calculos_respaldo(d["runs"], d["bf"].reset_index(), d["p1"], d["p2"], d["fried"], d["ranks"])
+    rivales_calc = list(CONFIRMATORIOS) + list(RESTO_CONTROL)
+    papel_calc = {"pso": "PSO (padre)", "ga": "GA (padre)", "random": "RANDOM (base)"}
+    p4 = lambda p: "< 0,0001" if float(p) < 1e-4 else num(p, 4)
+    con_signo = lambda x, dec: ("+" if float(x) > 0 else "") + num(x, dec)
+    color_signo = lambda x: ROJO_SUAVE if float(x) > 0 else VERDE_SUAVE if float(x) < 0 else "FFFFFF"   # > 0: PSO+GA peor
+
+    def margenes(tabla, pulgadas: float = 0.03) -> None:
+        for fila in tabla.rows:
+            for celda in fila.cells:
+                celda.margin_left = celda.margin_right = Emu(int(pulgadas * 914400))
+
+    # ==== C1. P1, UNA CELDA PASO A PASO (fórmulas a la izquierda, Holm del par a la derecha)
+    s = s_calc_p1
+    q1 = calc["p1"]
+    titulo(s, "RESPALDO · CÁLCULO · P1", "P1 paso a paso: PSO+GA frente a {} en {}, Â12 = {} y p Holm = {}".format(
+        lab(q1["rival"]), q1["instancia"], num(q1["a12"], 2), pvalor(q1["p_holm"])))
+    marca_provisional(s, d)
+    add_fig(s, "pres_calculo_p1.png", 0.5, 1.15)
+    filas = [["i", "Inst.", "p", "×", "p · ×", "p Holm", ""]]
+    for paso in q1["holm"]:
+        filas.append([str(paso["orden"]), paso["instancia"], p4(paso["p"]), "× " + str(paso["mult"]), p4(paso["producto"]),
+                      p4(paso["p_holm"]), SIMB.get(paso["simbolo"], paso["simbolo"])])
+    t = fill_table(s, "Table 5", filas, [0.35, 0.5, 0.68, 0.45, 0.68, 0.74, 0.45], font_pt=10, row_height_in=0.29, top_in=1.15)
+    shape_by_name(s, "Table 5").left = Inches(5.65)
+    margenes(t)
+    for i, paso in enumerate(q1["holm"], 1):
+        for j in range(len(filas[0])):
+            pintar_celda(t.cell(i, j), align=PP_ALIGN.CENTER, bold=paso["instancia"] == q1["instancia"])
+        if paso["p_holm"] > paso["producto"] + 1e-15:       # el máximo acumulado subió el valor
+            pintar_celda(t.cell(i, 5), fill=AMARILLO_SUAVE)
+        pintar_celda(t.cell(i, 6), fill={"+": VERDE_SUAVE, "-": ROJO_SUAVE}.get(paso["simbolo"], "FFFFFF"), bold=paso["simbolo"] != "=")
+    caja = shape_by_name(s, "TextBox 6")
+    caja.left, caja.width = Inches(5.65), Inches(3.85)
+    caja.top, caja.height = Inches(1.15 + 0.29 * len(filas) + 0.1), Inches(0.9)
+    m1 = len(q1["holm"])
+    set_paragraphs(caja, [f"Holm: los {m1} p del par, de menor a mayor; el i-ésimo se multiplica por ({m1} − i + 1) y no baja "
+                          f"del anterior (en amarillo, donde ese máximo manda). «+»: p Holm < {alfa} y Â12 > 0,5."])
+    set_size(caja, 10)
+    encoger(caja, 0.9, 9.0)
+    set_notes(s, f"[RESPALDO] Usar si preguntan cómo sale una celda de P1. Comparo las {q1['n1']} corridas de PSO+GA con las "
+                 f"{q1['n2']} de {lab(q1['rival'])} en {q1['instancia']}, sobre la brecha con tolerancia. De los {q1['pares']} pares, "
+                 f"PSO+GA tiene menor brecha en {q1['menor']}: A12 es {num(q1['a12'], 3)}, y U, la cuenta al revés, {num(q1['u'], 1)}. "
+                 f"Con {q1['n1']} corridas por lado se usa la aproximación normal, con corrección por empates y de continuidad, "
+                 f"igual que scipy: z = {num(q1['z'], 3)} y p = {pvalor(q1['p'])}. Holm corrige dentro del par, sobre sus "
+                 f"{m1} instancias, y deja {pvalor(q1['p_holm'])}. Elegí este par porque tiene celdas significativas y no "
+                 "significativas, y se ve cómo el máximo acumulado de Holm sube algunos valores.")
+
+    # ==== C2. P1, LOS 48 VALORES p ANTES Y DESPUÉS DE HOLM
+    s = s_calc_p1t
+    tot_calc = totales_p1(d, rivales_calc)
+    titulo(s, "RESPALDO · CÁLCULO · P1", f"P1: los {tot_calc['n']} valores p, antes y después de Holm")
+    marca_provisional(s, d)
+    pc = lambda p: "< 0,001" if float(p) < 0.001 else num(p, 3)
+    filas = [["PSO+GA frente a"] + codes + ["+ / ≈ / −"]]
+    for b in rivales_calc:
+        f = filas_p1(d, H, b)
+        c = conteo_p1(d, H, b)
+        filas.append([papel_calc.get(b, lab(b))] + [pc(f.loc[i, "p_value"]) if i in f.index else "--" for i in codes]
+                     + ["{} / {} / {}".format(len(c["+"]), len(c["="]), len(c["-"]))])
+    ancho_c = (9.0 - 1.3 - 0.86) / max(len(codes), 1)
+    t = fill_table(s, "Table 5", filas, [1.3] + [ancho_c] * len(codes) + [0.86], font_pt=9.5, row_height_in=0.44, top_in=1.12)
+    t.rows[0].height = Inches(0.34)
+    margenes(t)
+    for i, b in enumerate(rivales_calc, 1):
+        f = filas_p1(d, H, b)
+        for j, code in enumerate(codes, 1):
+            simbolo = str(f.loc[code, "simbolo"]).strip() if code in f.index else "="
+            # Dos líneas en la celda: arriba el p de Mann–Whitney, abajo el p ajustado por Holm.
+            if code in f.index:
+                linea = t.cell(i, j).text_frame.add_paragraph()
+                run = linea.add_run()
+                run.text = pc(f.loc[code, "p_value_holm"])
+                run.font.size = Pt(9.5)
+            pintar_celda(t.cell(i, j), fill={"+": VERDE_SUAVE, "-": ROJO_SUAVE}.get(simbolo, "FFFFFF"), align=PP_ALIGN.CENTER)
+            if code in f.index:
+                t.cell(i, j).text_frame.paragraphs[0].runs[0].font.color.rgb = RGBColor.from_string("6B7280")
+                t.cell(i, j).text_frame.paragraphs[1].runs[0].font.bold = simbolo != "="
+        pintar_celda(t.cell(i, len(codes) + 1), fill=GRIS_SUAVE, bold=True, align=PP_ALIGN.CENTER)
+    caja = shape_by_name(s, "TextBox 6")
+    caja.top = Inches(1.12 + 0.34 + 0.44 * (len(filas) - 1) + 0.12)
+    set_paragraphs(caja, [f"Cada celda: arriba, en gris, el p de Mann–Whitney; abajo, el p ajustado por Holm dentro de la fila (el "
+                          f"mismo par en las {len(codes)} instancias). En verde «+» y en rojo «−»: p Holm < {alfa}; el sentido lo "
+                          f"da Â12, que está en la lámina §p1§ (U = (1 − Â12) · {q1['pares']}).",
+                          f"El caso paso a paso, con la tabla de Holm de su fila, está en la lámina §calc_p1§."])
+    set_size(caja, 10.5)
+    set_notes(s, "[RESPALDO] Usar si preguntan por un valor p de P1 en particular. Cada celda tiene el p de Mann–Whitney y, "
+                 "después de la flecha, el p ajustado por Holm dentro de su fila. Una celda es «+» o «−» solo si el ajustado "
+                 f"queda bajo {alfa}: por eso hay celdas con p sin corregir menor que {alfa} que quedan en «≈».")
+
+    # ==== C3. P2, WILCOXON FRENTE A PSO PASO A PASO (tabla de las instancias arriba, fórmulas abajo)
+    s = s_calc_p2
+    q2 = calc["p2"]
+    r2 = q2["rival"]
+    k2 = q2["contrastes"][r2]
+    w2 = k2["w"]
+    titulo(s, "RESPALDO · CÁLCULO · P2", "P2 paso a paso: PSO+GA frente a {}, W = {} y p = {}/{} = {}".format(
+        lab(r2), num(w2["w"], 0), 2 * w2["casos"], 2 ** w2["n"], num(w2["p"], 3)))
+    marca_provisional(s, d)
+    filas = [["Inst.", "Mediana LCOE PSO+GA", f"Mediana LCOE {lab(r2)}", "d [CNY/kWh]", "Rango de |d|", "Signo", "Δ brecha [pp]"]]
+    for i, code in enumerate(q2["instancias"]):
+        dl = k2["d_lcoe"][i]
+        filas.append([code, num(q2["lcoe_a"][i], 6), num(q2["lcoe_b"][i], 6), con_signo(dl, 6), num(w2["rangos"][i], 0),
+                      "+" if dl > 0 else "−", con_signo(k2["d_gap"][i], 3)])
+    t = fill_table(s, "Table 5", filas, [0.7, 1.6, 1.6, 1.45, 1.05, 0.75, 1.85], font_pt=9.5, row_height_in=0.24, top_in=1.08)
+    t.rows[0].height = Inches(0.42)
+    for i in range(1, len(filas)):
+        for j in range(1, len(filas[0])):
+            pintar_celda(t.cell(i, j), align=PP_ALIGN.CENTER)
+        pintar_celda(t.cell(i, 5), fill=color_signo(k2["d_lcoe"][i - 1]), bold=True)
+        pintar_celda(t.cell(i, 6), fill=color_signo(k2["d_gap"][i - 1]))
+    delete_shapes(s, ("TextBox 6",))
+    add_fig(s, "pres_calculo_p2.png", 0.5, 1.08 + 0.42 + 0.24 * (len(filas) - 1) + 0.06)
+    holm2 = next(paso for paso in q2["holm"] if paso["rival"] == r2)
+    set_notes(s, f"[RESPALDO] Usar si preguntan cómo sale P2 frente a {lab(r2)}. La unidad es la instancia: una mediana por "
+                 f"algoritmo. d es la diferencia de medianas del LCOE (positiva: PSO+GA peor). Se ordenan los |d| y se suman los "
+                 f"rangos de cada signo: W más = {num(w2['w_mas'], 0)} y W menos = {num(w2['w_menos'], 0)}, así que W = "
+                 f"{num(w2['w'], 0)}. De los {2 ** w2['n']} signos posibles, {w2['casos']} dan un W tan chico o menor; bilateral, "
+                 f"p = {num(w2['p'], 4)}. Holm sobre los seis contrastes lo lleva a {num(holm2['p_holm'], 3)}. Con la diferencia "
+                 f"de brecha, Δ, PSO+GA gana en {k2['gana']} de {len(q2['instancias'])}: la prueba de signos da "
+                 f"{num(k2['p_signos'], 3)}, y por eso el resultado no es robusto. HL es la mediana de los {k2['walsh']} "
+                 f"promedios de pares de Δ: {num(k2['hl'], 2)} puntos.")
+
+    # ==== C4. P2, LOS SEIS CONTRASTES: Δ POR INSTANCIA ARRIBA Y HOLM DE LA FAMILIA ABAJO
+    s = s_calc_p2t
+    titulo(s, "RESPALDO · CÁLCULO · P2", "P2: diferencias por instancia y Holm sobre los seis contrastes")
+    marca_provisional(s, d)
+    clonar(s, "Table 5", nuevo="Tabla Holm")
+    filas = [["Δ brecha [pp]"] + q2["instancias"] + ["A favor", "HL [pp]"]]
+    for b in rivales_calc:
+        k = q2["contrastes"][b]
+        filas.append([papel_calc.get(b, lab(b))] + [con_signo(x, 3) for x in k["d_gap"]]
+                     + ["{} de {}".format(k["gana"], len(k["d_gap"])), num(k["hl"], 2)])
+    ancho_c = (9.0 - 1.3 - 0.9 - 0.88) / max(len(q2["instancias"]), 1)
+    t = fill_table(s, "Table 5", filas, [1.3] + [ancho_c] * len(q2["instancias"]) + [0.9, 0.88], font_pt=9.5,
+                   row_height_in=0.25, top_in=1.08)
+    margenes(t)
+    for i, b in enumerate(rivales_calc, 1):
+        for j, x in enumerate(q2["contrastes"][b]["d_gap"], 1):
+            pintar_celda(t.cell(i, j), fill=color_signo(x), align=PP_ALIGN.CENTER)
+        for j in (len(filas[0]) - 2, len(filas[0]) - 1):
+            pintar_celda(t.cell(i, j), align=PP_ALIGN.CENTER, bold=True)
+    y_holm = 1.08 + 0.25 * len(filas) + 0.12
+    filas = [["i", "PSO+GA frente a", "W+", "W−", "W", "p", "×", "p · ×", "p Holm", "Lectura"]]
+    lecturas = []
+    for paso in q2["holm"]:
+        b = paso["rival"]
+        w = q2["contrastes"][b]["w"]
+        v = veredicto_p2(fila_p2(d, H, b))
+        lecturas.append((v, paso))
+        filas.append([str(paso["orden"]), papel_calc.get(b, lab(b)), num(w["w_mas"], 0), num(w["w_menos"], 0), num(w["w"], 0),
+                      p4(paso["p"]), "× " + str(paso["mult"]), p4(paso["producto"]), p4(paso["p_holm"]),
+                      {"mejor": "PSO+GA mejor", "peor": "PSO+GA peor", "sin": "sin evidencia"}.get(v, "--")])
+    t = fill_table(s, "Tabla Holm", filas, [0.4, 1.6, 0.6, 0.6, 0.55, 0.95, 0.55, 0.95, 0.95, 1.85], font_pt=9.5,
+                   row_height_in=0.25, top_in=y_holm)
+    margenes(t)
+    for i, (v, paso) in enumerate(lecturas, 1):
+        for j in range(2, len(filas[0])):
+            pintar_celda(t.cell(i, j), align=PP_ALIGN.CENTER)
+        if paso["p_holm"] > paso["producto"] + 1e-15:
+            pintar_celda(t.cell(i, 8), fill=AMARILLO_SUAVE)
+        pintar_celda(t.cell(i, 9), fill={"mejor": VERDE_SUAVE, "peor": ROJO_SUAVE}.get(v, GRIS_SUAVE), bold=v in ("mejor", "peor"))
+    delete_shapes(s, ("TextBox 6",))
+    add_label(s, 0.5, y_holm + 0.25 * len(filas) + 0.02, 9.0, 0.2,
+              ["Arriba, Δ < 0 en verde: PSO+GA más cerca del óptimo. Abajo, W± sobre d del LCOE; en amarillo, donde el "
+               "máximo acumulado de Holm sube el valor."], size=9, color="6B7280", italic=True)
+    set_notes(s, "[RESPALDO] Usar si preguntan de dónde salen las columnas de P2 para los seis rivales. Arriba, Δ es la "
+                 "diferencia de medianas de brecha en cada instancia: negativa y en verde, PSO+GA más cerca del óptimo. «A favor» "
+                 "cuenta los negativos y HL es la mediana de los promedios de pares de Δ. Abajo, W más y W menos son las sumas "
+                 "de rangos de las diferencias del LCOE; los seis p se ordenan, el i-ésimo se multiplica por (6 − i + 1) y el "
+                 "ajustado nunca baja del anterior: en amarillo, donde ese máximo manda. Por eso se repite 0,047.")
+
+    # ==== C5. P3 PASO A PASO (fórmulas a la izquierda, |ΔR̄| de los 21 pares a la derecha)
+    s = s_calc_p3
+    q3c = calc["p3"]
+    q3 = p3(d)
+    titulo(s, "RESPALDO · CÁLCULO · P3", "P3 paso a paso: χ² = {}, F = {} y CD = {}".format(
+        num(q3c["chi2"], 2), num(q3c["f"], 2), num(q3c["cd"], 2)))
+    marca_provisional(s, d)
+    add_fig(s, "pres_calculo_p3.png", 0.5, 1.12)
+    algs = q3c["algoritmos"]
+    filas = [["Δ rango medio"] + [lab(a) for a in algs]]
+    for i, a in enumerate(algs):
+        filas.append(["{} ({})".format(lab(a), num(q3c["rbar"][i], 2))]
+                     + [num(q3c["dif"][i, j], 2) if j > i else ("—" if j == i else "") for j in range(len(algs))])
+    t = fill_table(s, "Table 5", filas, [0.99] + [0.5] * len(algs), font_pt=8.5, row_height_in=0.3, top_in=1.12)
+    shape_by_name(s, "Table 5").left = Inches(5.0)
+    margenes(t, 0.02)
+    for j in range(1, len(filas[0])):            # «PSO+GA» y «RANDOM» caben en una línea con 7,5 pt
+        for p in t.cell(0, j).text_frame.paragraphs:
+            for r in p.runs:
+                r.font.size = Pt(7.5)
+    for i in range(1, len(filas)):
+        for j in range(1, len(filas[0])):
+            supera = j - 1 > i - 1 and q3c["dif"][i - 1, j - 1] > q3c["cd"]
+            pintar_celda(t.cell(i, j), align=PP_ALIGN.CENTER, bold=supera, fill=AMARILLO_SUAVE if supera else None)
+    caja = shape_by_name(s, "TextBox 6")
+    caja.left, caja.width = Inches(5.0), Inches(4.5)
+    caja.top, caja.height = Inches(1.12 + 0.3 * len(filas) + 0.1), Inches(1.15)
+    set_paragraphs(caja, [f"Resaltados: los {q3['pares_sobre_cd']} de {q3['pares']} pares cuya diferencia de rango medio supera "
+                          f"la CD = {num(q3c['cd'], 2)} (Nemenyi, α = {alfa}).",
+                          f"El factor q = {num(q3c['q'], 3)} es el cuantil 1 − α del rango estudentizado (k = {q3c['k']}, gl ∞) "
+                          "dividido por √2. Rangos por instancia: lámina §rangos§."])
+    set_size(caja, 10)
+    encoger(caja, 1.15, 9.0)
+    set_notes(s, f"[RESPALDO] Usar si preguntan cómo salen χ², F o la diferencia crítica. Cada algoritmo recibe un rango en "
+                 f"cada instancia y se promedian sobre las {q3c['N']}. La suma de los rangos medios al cuadrado es "
+                 f"{num(q3c['suma_r2'], 2)}; con la fórmula de Friedman da χ² = {num(q3c['chi2'], 2)}, y la corrección de "
+                 f"Iman–Davenport, F = {num(q3c['f'], 2)}, con ({q3c['df1']}, {q3c['df2']}) grados de libertad. La diferencia "
+                 f"crítica es {num(q3c['cd'], 2)}: dos algoritmos se distinguen si sus rangos medios se separan más que eso. "
+                 f"Lo cumplen {q3['pares_sobre_cd']} de {q3['pares']} pares, los resaltados.")
 
     # ======================================================================================
     # ORDEN FINAL
@@ -2476,9 +2926,47 @@ def main(argv=None) -> None:
               s_protocolo, s_banco, s_conv, s_brecha, s_p1_tabla, s_p2, s_p3, s_lectura, s_ing,
               s_objetivos, s_aporte, S(25)]
     respaldo = ([s_ecuaciones, S(27), S(29), S(30), s_pipe_detalle,
-                 s_instancias, s_justas, s_mapa, s_a12, s_resto, s_base, s_rangos,
-                 S(11), S(10), S(31)] + [s_calidad[c] for c in codes])
+                 s_instancias, s_justas, s_mapa, s_a12, s_resto, s_p2_rob, s_base, s_rangos,
+                 S(11), S(10), S(31)] + [s_calidad[c] for c in codes]
+                + [s_calc_p1, s_calc_p1t, s_calc_p2, s_calc_p2t, s_calc_p3])
     reorder_and_prune(prs, cuerpo + respaldo)
+    # Número de lámina en todas menos la portada, a la derecha de la línea del antetítulo y con su letra.
+    antetitulo = shape_by_name(cuerpo[1], "TextBox 3")
+    for n, lamina in enumerate(cuerpo + respaldo, 1):
+        if n > 1:
+            numerar(lamina, n, antetitulo)
+    # Pie y notas de P2: citan la lámina de respaldo con las tres pruebas, cuyo número solo se sabe ahora.
+    n_rob = str((cuerpo + respaldo).index(s_p2_rob) + 1)
+    caja = shape_by_name(s_p2, "TextBox 6")
+    set_paragraphs(caja, [p.replace("§N§", n_rob) for p in pie_p2])
+    set_size(caja, 10.5)
+    encoger(caja, 4.76 - y_pie_p2, 10.0)
+    set_notes(s_p2, notas_p2.replace("§N§", n_rob))
+    # Referencias cruzadas «§nombre§» → número de lámina, ya con el orden fijo.
+    orden = cuerpo + respaldo
+    numeros = {f"§{k}§": str(orden.index(v) + 1) for k, v in (
+        ("p1", s_p1_tabla), ("rangos", s_rangos), ("calc_p1", s_calc_p1), ("calc_p1t", s_calc_p1t),
+        ("calc_p2", s_calc_p2), ("calc_p2t", s_calc_p2t), ("calc_p3", s_calc_p3))}
+
+    def resolver(texto: str) -> str:
+        for k, v in numeros.items():
+            texto = texto.replace(k, v)
+        return texto
+
+    for lamina in orden:
+        for sh in lamina.shapes:
+            if sh.has_text_frame:
+                for p in sh.text_frame.paragraphs:
+                    for r in p.runs:
+                        if "§" in r.text:
+                            r.text = resolver(r.text)
+        if lamina.has_notes_slide and "§" in lamina.notes_slide.notes_text_frame.text:
+            set_notes(lamina, resolver(lamina.notes_slide.notes_text_frame.text))
+    sin_resolver = [orden.index(l) + 1 for l in orden
+                    if any(sh.has_text_frame and "§" in sh.text_frame.text for sh in l.shapes)
+                    or (l.has_notes_slide and "§" in l.notes_slide.notes_text_frame.text)]
+    if sin_resolver:
+        raise SystemExit(f"Quedaron referencias de lámina sin resolver en: {sin_resolver}")
 
     args.salida.parent.mkdir(parents=True, exist_ok=True)
     try:
